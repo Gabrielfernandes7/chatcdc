@@ -235,7 +235,7 @@ class RelationalDatabase:
             )
             return int(cursor.lastrowid)
 
-    def sync_provisions(self, rows: list[dict[str, Any]], version: int) -> int:
+    def sync_provisions(self, rows: list[dict[str, Any]], version: int, prefix: str = "") -> int:
         """Insert or update catalogue rows and delete those no longer in the source.
 
         A row's version changes only when its text hash changes. Returns the number of rows
@@ -269,12 +269,13 @@ class RelationalDatabase:
                     (row["article_id"], row["doc_id"], row["location"], row["body"], row["status"],
                      row["status_notes"], row["source_url"], row["text_sha256"], version, now),
                 )
+            # Only rows of the same source (doc_id prefix) can be removed.
             keep = [row["article_id"] for row in rows]
-            if keep:
-                placeholders = ",".join("?" * len(keep))
-                conn.execute(f"DELETE FROM provisions WHERE article_id NOT IN ({placeholders})", keep)
-            else:
-                conn.execute("DELETE FROM provisions")
+            placeholders = ",".join("?" * len(keep))
+            conn.execute(
+                f"DELETE FROM provisions WHERE doc_id LIKE ? AND article_id NOT IN ({placeholders})",
+                (prefix + "%", *keep),
+            )
         return changed
 
     def get_provisions(self, article_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -310,15 +311,18 @@ class RelationalDatabase:
         with self._connect() as conn:
             conn.execute("DELETE FROM answer_cache")
 
-    def count_provisions(self) -> int:
+    def count_provisions(self, prefix: str = "") -> int:
         with self._connect() as conn:
-            return int(conn.execute("SELECT COUNT(*) FROM provisions").fetchone()[0])
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM provisions WHERE doc_id LIKE ?", (prefix + "%",)
+            ).fetchone()[0])
 
-    def latest_ingestion(self) -> dict[str, Any] | None:
-        """Return the most recent ingestion record, or None if the CDC was never ingested."""
+    def latest_ingestion(self, source_url: str | None = None) -> dict[str, Any] | None:
+        """Most recent ingestion record, optionally for one source; None if there is none."""
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT id, source_url, sha256, articles_found, ingested_at FROM ingestions"
-                " ORDER BY id DESC LIMIT 1"
+                " WHERE ? IS NULL OR source_url = ? ORDER BY id DESC LIMIT 1",
+                (source_url, source_url),
             ).fetchone()
         return dict(row) if row else None

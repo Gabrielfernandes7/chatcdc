@@ -269,8 +269,9 @@ def create_app(
             indexed_articles=assistant.indexed_articles,
         )
 
-    @app.post("/admin/ingest/cdc", response_model=IngestResponse)
-    def ingest_cdc(
+    @app.post("/admin/ingest/{source_key}", response_model=IngestResponse)
+    def ingest_source(
+        source_key: str,
         request: Request,
         body: IngestRequest | None = None,
         x_admin_token: str | None = Header(default=None),
@@ -281,7 +282,9 @@ def create_app(
         if not hmac.compare_digest(x_admin_token or "", expected):
             raise HTTPException(status_code=401, detail="Token administrativo inválido.")
         assistant: CDCAssistant = request.app.state.assistant
-        report = assistant.ingest(force=bool(body and body.force))
+        if assistant.source(source_key) is None:
+            raise HTTPException(status_code=404, detail="Fonte desconhecida.")
+        report = assistant.ingest(force=bool(body and body.force), source_key=source_key)
         return IngestResponse(**asdict(report))
 
     @app.post("/chat", response_model=ChatResponse)

@@ -32,25 +32,44 @@ GENERATIVE_MODEL = "gemma3:4b"
 # The official compiled text has about 130 articles; fewer means the page layout changed.
 MIN_EXPECTED_ARTICLES = 100
 
+DECREE_7962_URL = "https://www.planalto.gov.br/ccivil_03/_ato2011-2014/2013/decreto/d7962.htm"
+
+
+@dataclass(frozen=True)
+class Source:
+    """One legal norm that can be ingested. ``norm`` is empty for the CDC itself."""
+
+    key: str
+    norm: str  # e.g. "Decreto 7.962/2013"; part of the article id, so ids never collide
+    url: str
+    min_articles: int | None  # None: use MIN_EXPECTED_ARTICLES
+    filename: str
+
+
+DECREE_SOURCES = {
+    "dec7962": Source("dec7962", "Decreto 7.962/2013", DECREE_7962_URL, 9, "d7962.html"),
+}
+
 # Google's documented EmbeddingGemma prompt formats.
 DOCUMENT_PROMPT = "title: {title} | text: {text}"
 QUERY_PROMPT = "task: search result | query: {query}"
 
 INSUFFICIENT_CONTEXT_MESSAGE = (
-    "Não encontrei dispositivos do Código de Defesa do Consumidor suficientemente "
+    "Não encontrei dispositivos de defesa do consumidor, nas normas indexadas, suficientemente "
     "relacionados a esta pergunta, por isso não vou responder com base em suposições. "
     "Tente reformular a pergunta ou consulte o texto oficial: {source_url}"
 )
 
 SYSTEM_PROMPT = (
     "Você é o ChatCDC, um assistente que responde perguntas sobre o Código de Defesa "
-    "do Consumidor (Lei nº 8.078/1990).\n"
+    "do Consumidor (Lei nº 8.078/1990) e os decretos que o regulamentam.\n"
     "Regras obrigatórias:\n"
     "1. Use somente os dispositivos fornecidos no CONTEXTO. Não use conhecimento externo "
     "e não invente artigos, leis, prazos ou decisões judiciais.\n"
     "2. Se o CONTEXTO não responder à pergunta, diga claramente que as informações são "
     "insuficientes.\n"
-    "3. Cite apenas artigos que aparecem no CONTEXTO, no formato \"Art. N\".\n"
+    "3. Cite apenas artigos que aparecem no CONTEXTO, no formato \"Art. N\" para o CDC e "
+    "\"Art. N do Decreto ...\" para artigos de decreto.\n"
     "4. Organize a resposta em duas partes: \"Fundamento legal:\" (artigos aplicáveis) e "
     "\"Explicação:\" (sua interpretação, em linguagem simples).\n"
     "5. Se algum dispositivo tiver status diferente de \"vigente\", mencione isso.\n"
@@ -71,6 +90,11 @@ _HEADING_RE = re.compile(r"^(TÍTULO|CAPÍTULO|SEÇÃO|Seção|SUBSEÇÃO|Subse�
 _HEADING_LEVELS = {"TÍTULO": 0, "CAPÍTULO": 1, "SEÇÃO": 2, "Seção": 2, "SUBSEÇÃO": 3, "Subseção": 3}
 _END_MARKERS = ("Brasília,", "Este texto não substitui")
 _CITATION_RE = re.compile(r"\b[Aa]rt\.?\s*(\d+)(?:\s*-\s*([A-Z]{1,2})\b)?")
+# Optional "º", paragraph or item between the article and the decree it belongs to.
+_DECREE_AFTER_RE = re.compile(
+    r"[º°]?(?:,\s*(?:§\s*\d+[º°]?|(?:inciso\s+)?[IVXL]+\b|al[ií]nea\s+\W?[a-z]\W?|par[aá]grafo\s+[uú]nico))*"
+    r"(?:\s+do\s+caput)?,?\s*(?:\(|d[oe]\s+)Decreto\s*(?:n[º°.]*\s*)?(\d+\.\d+)"
+)
 _VETO_RE = re.compile(r"\(Vetad[oa]\)")
 
 
@@ -133,14 +157,17 @@ class LegalArticle:
     body: str  # literal article text, including its paragraphs, items and subsections
     status: str  # vigente | vigente_com_marcacoes | vetado | revogado
     status_notes: str
+    source_key: str = "cdc"
+    norm: str = ""
 
     @property
     def article_id(self) -> str:
-        return f"Art. {self.number}" + (f"-{self.suffix}" if self.suffix else "")
+        label = f"Art. {self.number}" + (f"-{self.suffix}" if self.suffix else "")
+        return f"{label} ({self.norm})" if self.norm else label
 
     @property
     def doc_id(self) -> str:
-        return "cdc-art-" + str(self.number) + (f"-{self.suffix}" if self.suffix else "")
+        return f"{self.source_key}-art-{self.number}" + (f"-{self.suffix}" if self.suffix else "")
 
     @property
     def text_sha256(self) -> str:
@@ -329,18 +356,37 @@ def download_cdc(url: str) -> bytes:
     return response.content
 
 
-def _citation_id(match: re.Match[str]) -> str:
-    return f"Art. {int(match.group(1))}" + (f"-{match.group(2)}" if match.group(2) else "")
-
-
 def extract_cited_articles(text: str) -> list[str]:
-    """Return the unique article identifiers mentioned in a generated answer, in order."""
+    """Return the unique articles mentioned in an answer, in order.
+
+    A citation followed by a decree number keeps it: "Art. 5 do Decreto 7.962/2013"
+    and "Art. 5 (Decreto 7.962/2013)" both become "Art. 5 (Decreto 7.962/2013)".
+    """
     seen: list[str] = []
     for match in _CITATION_RE.finditer(text):
-        article_id = _citation_id(match)
+        article_id = f"Art. {int(match.group(1))}" + (f"-{match.group(2)}" if match.group(2) else "")
+        decree = _DECREE_AFTER_RE.match(text, match.end())
+        if decree:
+            number = decree.group(1)
+            norm = next((src.norm for src in DECREE_SOURCES.values() if number in src.norm), f"Decreto {number}")
+            article_id += f" ({norm})"
         if article_id not in seen:
             seen.append(article_id)
     return seen
+
+
+def unverified_citations(text: str, retrieved_ids: list[str]) -> list[str]:
+    """Citations not backed by a retrieved article.
+
+    A citation naming a decree must match exactly. A bare "Art. N" is accepted if any
+    retrieved norm has that number, because the model does not always repeat the norm.
+    """
+    known = set(retrieved_ids)
+    bare = {article_id.split(" (")[0] for article_id in retrieved_ids}
+    return [
+        cited for cited in extract_cited_articles(text)
+        if cited not in known and (" (" in cited or cited not in bare)
+    ]
 
 
 def build_messages(question: str, articles: list[RetrievedArticle]) -> list[dict[str, str]]:
@@ -459,23 +505,35 @@ class CDCAssistant:
     def ollama_available(self) -> bool:
         return self._models.is_available()
 
-    def ingest(self, force: bool = False) -> IngestionReport:
-        """Download, parse and index the CDC. Unchanged articles are not re-embedded."""
-        with self._lock:
-            raw = self._fetch(self._settings.source_url)
-            digest = hashlib.sha256(raw).hexdigest()
-            self._save_source(raw)
+    def source(self, key: str) -> Source | None:
+        if key == "cdc":
+            return Source("cdc", "", self._settings.source_url, None, "l8078compilado.html")
+        return DECREE_SOURCES.get(key)
 
-            last = self._db.latest_ingestion()
+    def ingest(self, force: bool = False, source_key: str = "cdc") -> IngestionReport:
+        """Download, parse and index one norm. Unchanged articles are not re-embedded.
+
+        Only the entries of that norm are replaced or removed.
+        """
+        source = self.source(source_key)
+        if source is None:
+            raise IngestionError(f"Fonte desconhecida: {source_key}")
+        prefix = f"{source.key}-art-"
+        with self._lock:
+            raw = self._fetch(source.url)
+            digest = hashlib.sha256(raw).hexdigest()
+            self._save_source(raw, source.filename)
+
+            last = self._db.latest_ingestion(source.url)
             if (
                 not force
                 and last is not None
                 and last["sha256"] == digest
-                and self._vectors.count() > 0
-                and self._db.count_provisions() > 0
+                and any(doc_id.startswith(prefix) for doc_id in self._vectors.existing_hashes())
+                and self._db.count_provisions(prefix) > 0
             ):
                 return IngestionReport(
-                    source_url=self._settings.source_url,
+                    source_url=source.url,
                     sha256=digest,
                     articles_found=last["articles_found"],
                     articles_embedded=0,
@@ -485,10 +543,17 @@ class CDCAssistant:
                 )
 
             articles = parse_cdc_html(decode_cdc_bytes(raw))
-            if len(articles) < MIN_EXPECTED_ARTICLES:
+            minimum = source.min_articles or MIN_EXPECTED_ARTICLES
+            if len(articles) < minimum:
                 raise IngestionError(
                     f"Foram encontrados apenas {len(articles)} artigos; o layout da fonte pode ter mudado."
                 )
+            if source.norm:
+                articles = [
+                    replace(article, source_key=source.key, norm=source.norm,
+                            location=article.location or source.norm)
+                    for article in articles
+                ]
 
             existing = self._vectors.existing_hashes()
             pending = [article for article in articles if existing.get(article.doc_id) != article.text_sha256]
@@ -497,16 +562,18 @@ class CDCAssistant:
                 doc_ids=[article.doc_id for article in pending],
                 embeddings=embeddings,
                 documents=[article.body for article in pending],
-                metadatas=[self._metadata(article) for article in pending],
+                metadatas=[self._metadata(article, source) for article in pending],
             )
-            removed = self._vectors.delete_missing({article.doc_id for article in articles})
-            version = self._db.record_ingestion(self._settings.source_url, digest, len(articles))
-            self._db.sync_provisions([self._catalog_row(article) for article in articles], version)
+            removed = self._vectors.delete_missing({article.doc_id for article in articles}, prefix)
+            version = self._db.record_ingestion(source.url, digest, len(articles))
+            self._db.sync_provisions(
+                [self._catalog_row(article, source) for article in articles], version, prefix
+            )
             ingested_at = utc_now()
             self._db.clear_answer_cache()
 
             return IngestionReport(
-                source_url=self._settings.source_url,
+                source_url=source.url,
                 sha256=digest,
                 articles_found=len(articles),
                 articles_embedded=len(pending),
@@ -515,7 +582,7 @@ class CDCAssistant:
                 ingested_at=ingested_at,
             )
 
-    def _catalog_row(self, article: LegalArticle) -> dict[str, Any]:
+    def _catalog_row(self, article: LegalArticle, source: Source) -> dict[str, Any]:
         return {
             "article_id": article.article_id,
             "doc_id": article.doc_id,
@@ -523,11 +590,11 @@ class CDCAssistant:
             "body": article.body,
             "status": article.status,
             "status_notes": article.status_notes,
-            "source_url": self._settings.source_url,
+            "source_url": source.url,
             "text_sha256": article.text_sha256,
         }
 
-    def _metadata(self, article: LegalArticle) -> dict[str, Any]:
+    def _metadata(self, article: LegalArticle, source: Source) -> dict[str, Any]:
         return {
             "article_id": article.article_id,
             "number": article.number,
@@ -535,14 +602,14 @@ class CDCAssistant:
             "location": article.location,
             "status": article.status,
             "status_notes": article.status_notes,
-            "source_url": self._settings.source_url,
+            "source_url": source.url,
             "text_sha256": article.text_sha256,
             "indexed_at": utc_now(),
         }
 
-    def _save_source(self, raw: bytes) -> None:
+    def _save_source(self, raw: bytes, filename: str) -> None:
         self._settings.documents_dir.mkdir(parents=True, exist_ok=True)
-        (self._settings.documents_dir / "l8078compilado.html").write_bytes(raw)
+        (self._settings.documents_dir / filename).write_bytes(raw)
 
     def retrieve(self, question: str) -> list[RetrievedArticle]:
         """Return the nearest provisions that are confirmed by the canonical catalogue.
@@ -613,12 +680,11 @@ class CDCAssistant:
                 else:
                     checkpoint("Redigindo a resposta…")
                     text = self._write(build_messages(question, retrieved), on_event, checkpoint)
-                    known = {article.article_id for article in retrieved}
                     result = AnswerResult(
                         answer=text,
                         sufficient=True,
                         references=retrieved,
-                        unverified_citations=[c for c in extract_cited_articles(text) if c not in known],
+                        unverified_citations=unverified_citations(text, [a.article_id for a in retrieved]),
                     )
             checkpoint()
             if result.answer:

@@ -19,6 +19,10 @@
     {"id": "q16", "question": "Quais sanções administrativas o CDC prevê para o fornecedor que descumpre a lei?", "answerable": true, "expected_articles": ["Art. 56"]},
     {"id": "n01", "question": "Qual é a alíquota do ICMS sobre energia elétrica?", "answerable": false, "expected_articles": []},
     {"id": "n02", "question": "Como funciona a partilha de bens em um divórcio?", "answerable": false, "expected_articles": []},
-    {"id": "n03", "question": "Qual é a pena prevista para o crime de homicídio?", "answerable": false, "expected_articles": []}
+    {"id": "n03", "question": "Qual é a pena prevista para o crime de homicídio?", "answerable": false, "expected_articles": []},
+    {"id": "d01", "question": "Quais informações sobre a empresa um site de vendas precisa mostrar?", "answerable": true, "expected_articles": ["Art. 2 (Decreto 7.962/2013)"]},
+    {"id": "d02", "question": "O que um site de compras coletivas deve informar ao consumidor?", "answerable": true, "expected_articles": ["Art. 3 (Decreto 7.962/2013)"]},
+    {"id": "d03", "question": "Em quanto tempo a loja virtual deve responder a uma reclamação no atendimento eletrônico?", "answerable": true, "expected_articles": ["Art. 4 (Decreto 7.962/2013)"]},
+    {"id": "d04", "question": "Como a loja virtual deve permitir que eu exerça o arrependimento?", "answerable": true, "expected_articles": ["Art. 5 (Decreto 7.962/2013)"]}
   ]
 }

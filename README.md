@@ -133,6 +133,15 @@ Comportamento:
   - `revogado`: indicado como "(Revogado)".
 - Na resposta, o status aparece junto de cada dispositivo.
 
+## Fontes
+
+| Chave | Norma | Ingestão |
+|---|---|---|
+| `cdc` | Lei nº 8.078/1990 | `POST /admin/ingest/cdc` |
+| `dec7962` | Decreto nº 7.962/2013 (comércio eletrônico) | `POST /admin/ingest/dec7962` |
+
+Artigos de decreto têm a norma no identificador (`Art. 5 (Decreto 7.962/2013)`). Cada ingestão só substitui ou remove os artigos da própria fonte. O sistema não verifica se um decreto foi alterado ou revogado por norma posterior além das marcações da própria página.
+
 ## Catálogo canônico de dispositivos
 
 A tabela `provisions` no SQLite é a fonte da verdade para texto, status, localização e fonte de cada artigo. Cada linha tem uma `version`: o id da ingestão que alterou o texto pela última vez.

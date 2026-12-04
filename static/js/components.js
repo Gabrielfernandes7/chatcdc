@@ -64,7 +64,7 @@
     link.rel = "noopener noreferrer";
     var body = el("div", "px-3 pb-3", [
       el("div", "text-xs opacity-70", [ref.location]),
-      el("div", "mt-2 text-xs font-medium uppercase tracking-wide opacity-60", ["Texto literal do CDC"]),
+      el("div", "mt-2 text-xs font-medium uppercase tracking-wide opacity-60", ["Texto literal da norma"]),
       el("blockquote", "legal-literal mt-2", [ref.text]),
       ref.status_notes ? notice("warning", ref.status_notes) : null,
       link
@@ -136,7 +136,7 @@
     var extra = [];
     var notes = el("div", "mt-2 flex flex-col gap-2 md:pl-11");
     if (details.sufficient === false) {
-      notes.appendChild(notice("info", "Contexto insuficiente: nenhum dispositivo do CDC foi considerado relevante para esta pergunta."));
+      notes.appendChild(notice("info", "Contexto insuficiente: nenhum dispositivo das normas indexadas foi considerado relevante para esta pergunta."));
     }
     if (details.unverified_citations && details.unverified_citations.length) {
       notes.appendChild(notice("warning", "A resposta menciona artigos que não foram recuperados (" +

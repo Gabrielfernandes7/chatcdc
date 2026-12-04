@@ -37,19 +37,22 @@ def test_embedding_dimension_is_768_for_installed_model() -> None:
 
 
 def test_answer_references_match_indexed_text(assistant: CDCAssistant) -> None:
-    result = assistant.answer("Posso desistir de uma compra feita pela internet em até sete dias?")
+    result = assistant.answer("Posso desistir de uma compra feita pela internet em até sete dias?", use_cache=False)
 
     assert result.sufficient is True
+    catalog = assistant._db.get_provisions([ref.article_id for ref in result.references])
     for reference in result.references:
-        assert reference.body.startswith(reference.article_id)
-        assert reference.source_url == assistant._settings.source_url
+        row = catalog[reference.article_id]
+        # Decree ids carry the norm, e.g. "Art. 5 (Decreto 7.962/2013)"; the text starts with the number.
+        assert reference.body.startswith(reference.article_id.split(" (")[0])
+        assert (reference.body, reference.source_url) == (row["body"], row["source_url"])
 
 
 def test_out_of_scope_question_is_refused_without_generation(assistant: CDCAssistant) -> None:
     settings = assistant._settings
     strict = CDCAssistant(settings=Settings(**{**settings.__dict__, "max_distance": 0.0}),
                           db=assistant._db, vectors=assistant._vectors, models=assistant._models)
-    result = strict.answer("Qual é a alíquota do ICMS sobre energia elétrica?")
+    result = strict.answer("Qual é a alíquota do ICMS sobre energia elétrica?", use_cache=False)
 
     assert result.sufficient is False
     assert result.references == []

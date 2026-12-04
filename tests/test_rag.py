@@ -134,3 +134,36 @@ def test_cancelled_generation_raises_and_is_not_cached(settings_in: Settings) ->
         assistant.answer("Qual o prazo para reclamar?", on_event=on_event, cancel=cancel)
 
     assert assistant.answer("Qual o prazo para reclamar?").cached is False
+
+
+DECREE_HTML = "<html><body>" + "".join(
+    f"<p>Art. {n}º Regra {n} do comércio eletrônico.</p>" for n in range(1, 10)
+) + "</body></html>"
+
+
+def test_decree_ingestion_does_not_collide_with_or_remove_the_cdc(settings_in: Settings) -> None:
+    assistant = _assistant(settings_in, FakeModels())
+    assistant._fetch = lambda url: (DECREE_HTML if url == rag.DECREE_7962_URL else SAMPLE_HTML).encode()
+
+    report = assistant.ingest(source_key="dec7962")
+    assert report.articles_found == 9
+    assert assistant.indexed_articles == 5 + 9
+
+    assistant.ingest(force=True)  # re-ingesting the CDC keeps the decree
+    assert assistant.indexed_articles == 14
+    assert assistant.ingest(source_key="dec7962").skipped is True
+
+
+def test_citations_distinguish_the_norm() -> None:
+    text = "Art. 5º do Decreto nº 7.962/2013 e Art. 49. Também Art. 2 (Decreto 7.962/2013)."
+    assert rag.extract_cited_articles(text) == [
+        "Art. 5 (Decreto 7.962/2013)", "Art. 49", "Art. 2 (Decreto 7.962/2013)"]
+    retrieved = ["Art. 49", "Art. 5 (Decreto 7.962/2013)"]
+    assert rag.unverified_citations("Art. 5 e Art. 49", retrieved) == []
+    assert rag.unverified_citations("Art. 49 do Decreto 7.962/2013", retrieved) == [
+        "Art. 49 (Decreto 7.962/2013)"]
+
+
+def test_citation_with_item_and_caput_keeps_the_decree() -> None:
+    text = "Art. 4º, inciso V do caput do Decreto 7.962/2013."
+    assert rag.extract_cited_articles(text) == ["Art. 4 (Decreto 7.962/2013)"]

@@ -61,10 +61,10 @@ class VectorDatabase:
             metadatas=metadatas,
         )
 
-    def delete_missing(self, keep_ids: set[str]) -> int:
-        """Delete indexed entries that are no longer present in the source. Return how many."""
+    def delete_missing(self, keep_ids: set[str], prefix: str = "") -> int:
+        """Delete entries with ``prefix`` that are no longer in their source. Return how many."""
         existing_ids = self._collection.get(include=[])["ids"]
-        stale_ids = [doc_id for doc_id in existing_ids if doc_id not in keep_ids]
+        stale_ids = [i for i in existing_ids if i.startswith(prefix) and i not in keep_ids]
         if stale_ids:
             self._collection.delete(ids=stale_ids)
         return len(stale_ids)
