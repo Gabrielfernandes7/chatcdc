@@ -1,0 +1,166 @@
+/* Entrada do Tailwind 4 + daisyUI 5 (vendorizado em vendor/daisyui).
+   Compilar com: scripts/build_css.sh  →  gera static/css/app.css (versionado). */
+@import "tailwindcss";
+
+@plugin "../../../vendor/daisyui/index.js" {
+  themes: false;
+  logs: false;
+}
+
+/* Tokens do documento de UI/UX (tema claro próprio). */
+@plugin "../../../vendor/daisyui/theme/index.js" {
+  name: "chatcdc";
+  default: true;
+  color-scheme: light;
+  --color-base-100: #ffffff;
+  --color-base-200: #f5f7fb;
+  --color-base-300: #e3e6ee;
+  --color-base-content: #1d2433;
+  --color-primary: #2b5bd7;
+  --color-primary-content: #ffffff;
+  --color-secondary: #6b7385;
+  --color-secondary-content: #ffffff;
+  --color-accent: #2b5bd7;
+  --color-accent-content: #ffffff;
+  --color-neutral: #1d2433;
+  --color-neutral-content: #ffffff;
+  --color-info: #2b5bd7;
+  --color-info-content: #ffffff;
+  --color-success: #1f7a4d;
+  --color-success-content: #ffffff;
+  --color-warning: #f4b400;
+  --color-warning-content: #1d2433;
+  --color-error: #b3261e;
+  --color-error-content: #ffffff;
+  --radius-selector: 0.5rem;
+  --radius-field: 0.5rem;
+  --radius-box: 0.75rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+/* Variante escura. */
+@plugin "../../../vendor/daisyui/theme/index.js" {
+  name: "chatcdc-dark";
+  default: false;
+  prefersdark: true;
+  color-scheme: dark;
+  --color-base-100: #1a1f2b;
+  --color-base-200: #12161f;
+  --color-base-300: #2c3342;
+  --color-base-content: #e6e9f0;
+  --color-primary: #7aa0ff;
+  --color-primary-content: #0b1020;
+  --color-secondary: #6b7385;
+  --color-secondary-content: #ffffff;
+  --color-accent: #7aa0ff;
+  --color-accent-content: #0b1020;
+  --color-neutral: #e6e9f0;
+  --color-neutral-content: #12161f;
+  --color-info: #7aa0ff;
+  --color-info-content: #0b1020;
+  --color-success: #5fd39a;
+  --color-success-content: #08210f;
+  --color-warning: #f4b400;
+  --color-warning-content: #1d2433;
+  --color-error: #ff8a80;
+  --color-error-content: #2a0b08;
+  --radius-selector: 0.5rem;
+  --radius-field: 0.5rem;
+  --radius-box: 0.75rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+@source "../../../views";
+@source "../../js";
+
+@layer base {
+  html {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  /* Foco visível e uniforme para navegação por teclado (WCAG 2.4.7). */
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .legal-literal {
+    @apply whitespace-pre-wrap border-l-4 border-base-300 pl-3 text-sm text-base-content;
+  }
+}
+
+@layer components {
+  .app-shell {
+    height: 100vh;
+    height: 100dvh; /* considera a barra do navegador no celular */
+  }
+  .icon {
+    width: 1.15em;
+    height: 1.15em;
+    flex-shrink: 0;
+  }
+  .markdown p + p,
+  .markdown ul {
+    margin-top: 0.5rem;
+  }
+  .markdown ul {
+    list-style: disc;
+    padding-left: 1.25rem;
+  }
+  .reference > summary { list-style: none; }
+  .reference > summary::-webkit-details-marker { display: none; }
+  .reference .chevron { display: inline-flex; transition: transform 0.15s; }
+  .reference[open] .chevron { transform: rotate(90deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}
+
+@layer components {
+  .brand-mark {
+    @apply inline-flex size-8 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-content;
+  }
+  .brand-mark-lg { @apply size-14 rounded-2xl text-3xl shadow-md; }
+  .suggestion {
+    @apply flex cursor-pointer items-start gap-3 rounded-2xl border border-base-300 bg-base-100 p-4 text-left transition hover:border-primary hover:shadow-md;
+  }
+  .suggestion-icon { @apply inline-flex rounded-lg bg-base-200 p-2 text-primary; }
+  .composer-box {
+    @apply flex items-end gap-2 rounded-3xl border border-base-300 bg-base-100 py-2 pr-2 pl-4 shadow-sm focus-within:border-primary;
+  }
+  .composer-box textarea {
+    @apply max-h-40 min-w-0 flex-1 resize-none bg-transparent py-1 leading-6 outline-none;
+  }
+  .composer-box textarea:focus-visible { outline: none; }
+  .user-bubble {
+    @apply ml-auto w-fit max-w-[85%] rounded-3xl rounded-br-md bg-primary px-4 py-2 break-words whitespace-pre-wrap text-primary-content;
+  }
+  .assistant-card {
+    @apply min-w-0 flex-1 rounded-2xl border border-base-300 bg-base-100 px-4 py-3 break-words shadow-sm;
+  }
+  #sidebar { background: var(--color-base-100); }
+  .theme-sun, [data-theme="chatcdc-dark"] .theme-moon { display: none; }
+  [data-theme="chatcdc-dark"] .theme-sun { display: inline; }
+}
+
+/* Barra lateral recolhida (somente desktop). */
+@media (min-width: 768px) {
+  .app-shell[data-collapsed="true"] #sidebar { display: none; }
+}
+
+/* Em telas com mouse, as ações da conversa aparecem ao passar o cursor ou focar. */
+@media (hover: hover) {
+  .session-row .row-action { opacity: 0; }
+  .session-row:hover .row-action,
+  .session-row:focus-within .row-action { opacity: 1; }
+}

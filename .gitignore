@@ -11,3 +11,4 @@ venv/
 # Local data: SQLite database, ChromaDB index and the downloaded CDC page
 data/
 eval/results.json
+tools/bin/

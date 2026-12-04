@@ -1,0 +1,12 @@
+mixin chat_composer()
+  form#chat-form.pt-2.pb-3
+    .composer-box
+      label.sr-only(for="question") Pergunta sobre o CDC
+      textarea#question(rows="1" maxlength="1000" required placeholder="Pergunte sobre o CDC")
+      button#send.btn.btn-primary.btn-circle.btn-sm(type="submit" aria-label="Enviar pergunta" title="Enviar (Enter)")
+        +icon("/static/icons.svg#send")
+      button#stop.btn.btn-neutral.btn-circle.btn-sm.hidden(type="button" aria-label="Parar geração" title="Parar (Esc)")
+        +icon("/static/icons.svg#stop")
+    .flex.justify-between.gap-2.px-2.pt-1.text-xs.opacity-60
+      span Respostas por IA; não substituem orientação jurídica.
+      span#counter 0/1000

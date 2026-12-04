@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
+import json
+import logging
+import queue
+import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -10,9 +15,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pypugjs.ext.jinja import PyPugJSExtension
 
 from db_relacional import RelationalDatabase
@@ -20,6 +26,7 @@ from db_vetorial import VectorDatabase
 from rag import (
     AnswerResult,
     CDCAssistant,
+    GenerationCancelled,
     IndexNotReadyError,
     IngestionError,
     ModelUnavailableError,
@@ -28,7 +35,17 @@ from rag import (
     Settings,
 )
 
+logger = logging.getLogger("chatcdc")
 BASE_DIR = Path(__file__).resolve().parent
+# The page loads only its own files; no inline scripts or third-party origins.
+PAGE_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; object-src 'none'; "
+        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 templates = Jinja2Templates(directory=BASE_DIR / "views")
 # Renders the .pug templates with pypugjs' Jinja2 extension (no Node.js involved).
 templates.env.add_extension(PyPugJSExtension)
@@ -48,11 +65,13 @@ class AnswerDetails(BaseModel):
     sufficient: bool
     references: list[ReferenceOut]
     unverified_citations: list[str]
+    cached: bool = False
 
 
 class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=64)
     question: str = Field(min_length=3, max_length=1000)
+    use_cache: bool = True
 
 
 class ChatResponse(BaseModel):
@@ -87,6 +106,31 @@ class IngestResponse(BaseModel):
     ingested_at: str | None
 
 
+class SessionSummary(BaseModel):
+    session_id: str
+    title: str
+    created_at: str
+    updated_at: str
+    message_count: int
+
+
+class SessionTitle(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _collapse_spaces(cls, value: Any) -> Any:
+        return " ".join(value.split()) if isinstance(value, str) else value
+
+
+class SessionCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=80)
+
+
+class SessionsResponse(BaseModel):
+    sessions: list[SessionSummary]
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     ollama_reachable: bool
@@ -109,7 +153,56 @@ def _details_from_result(result: AnswerResult) -> AnswerDetails:
             for ref in result.references
         ],
         unverified_citations=result.unverified_citations,
+        cached=result.cached,
     )
+
+
+def _check_session(db: RelationalDatabase, session_id: str | None) -> None:
+    if session_id is not None and not db.session_exists(session_id):
+        raise HTTPException(status_code=404, detail="Sessão não encontrada.")
+
+
+def _store(db: RelationalDatabase, payload: ChatRequest, result: AnswerResult) -> ChatResponse:
+    # The session may have been deleted while the answer was being generated.
+    _check_session(db, payload.session_id)
+    session_id = payload.session_id or db.create_session()
+    details = _details_from_result(result)
+    db.add_exchange(session_id, payload.question, result.answer, details.model_dump())
+    return ChatResponse(session_id=session_id, answer=result.answer, details=details)
+
+
+async def _stream_answer(
+    db: RelationalDatabase, assistant: CDCAssistant, payload: ChatRequest
+) -> AsyncIterator[str]:
+    """Yield NDJSON events. The model runs in its own thread, which stops if the client leaves."""
+    events: queue.Queue[dict[str, Any] | None] = queue.Queue()
+    cancel = threading.Event()
+
+    def work() -> None:
+        try:
+            result = assistant.answer(
+                payload.question,
+                use_cache=payload.use_cache,
+                on_event=lambda kind, text: events.put({"type": kind, "text": text}),
+                cancel=cancel,
+            )
+            events.put({"type": "done", **_store(db, payload, result).model_dump()})
+        except GenerationCancelled:
+            pass
+        except (RagError, HTTPException) as error:
+            events.put({"type": "error", "detail": getattr(error, "detail", None) or str(error)})
+        except Exception:
+            logger.exception("Falha ao gerar a resposta")
+            events.put({"type": "error", "detail": "Erro interno ao gerar a resposta."})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=work, daemon=True).start()
+    try:
+        while (event := await asyncio.to_thread(events.get)) is not None:
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+    finally:
+        cancel.set()
 
 
 def create_app(
@@ -160,9 +253,11 @@ def create_app(
     async def _rag_error(_: Request, error: RagError) -> JSONResponse:
         return JSONResponse(status_code=500, content={"detail": str(error)})
 
+    app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request) -> Any:
-        return templates.TemplateResponse(request, "index.pug")
+        return templates.TemplateResponse(request, "index.pug", headers=PAGE_HEADERS)
 
     @app.get("/health", response_model=HealthResponse)
     def health(request: Request) -> HealthResponse:
@@ -193,15 +288,43 @@ def create_app(
     def chat(payload: ChatRequest, request: Request) -> ChatResponse:
         db: RelationalDatabase = request.app.state.db
         assistant: CDCAssistant = request.app.state.assistant
-        if payload.session_id is not None and not db.session_exists(payload.session_id):
-            raise HTTPException(status_code=404, detail="Sessão não encontrada.")
+        _check_session(db, payload.session_id)
+        result = assistant.answer(payload.question, use_cache=payload.use_cache)  # raises before storing
+        return _store(db, payload, result)
 
-        result = assistant.answer(payload.question)  # raises before anything is stored
-        session_id = payload.session_id or db.create_session()
-        details = _details_from_result(result)
-        db.add_message(session_id, "user", payload.question)
-        db.add_message(session_id, "assistant", result.answer, details.model_dump())
-        return ChatResponse(session_id=session_id, answer=result.answer, details=details)
+    @app.post("/chat/stream")
+    def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
+        db: RelationalDatabase = request.app.state.db
+        _check_session(db, payload.session_id)
+        return StreamingResponse(
+            _stream_answer(db, request.app.state.assistant, payload),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    @app.get("/sessions", response_model=SessionsResponse)
+    def sessions(request: Request) -> SessionsResponse:
+        db: RelationalDatabase = request.app.state.db
+        return SessionsResponse(sessions=[SessionSummary(**row) for row in db.list_sessions()])
+
+    @app.post("/sessions", response_model=SessionSummary, status_code=201)
+    def create_session(request: Request, body: SessionCreate | None = None) -> SessionSummary:
+        db: RelationalDatabase = request.app.state.db
+        title = " ".join(body.title.split()) if body and body.title else None
+        return SessionSummary(**db.get_session(db.create_session(title or None)))
+
+    @app.patch("/sessions/{session_id}", response_model=SessionSummary)
+    def rename_session(session_id: str, body: SessionTitle, request: Request) -> SessionSummary:
+        db: RelationalDatabase = request.app.state.db
+        if not db.rename_session(session_id, body.title):
+            raise HTTPException(status_code=404, detail="Sessão não encontrada.")
+        return SessionSummary(**db.get_session(session_id))
+
+    @app.delete("/sessions/{session_id}", status_code=204)
+    def delete_session(session_id: str, request: Request) -> None:
+        db: RelationalDatabase = request.app.state.db
+        if not db.delete_session(session_id):
+            raise HTTPException(status_code=404, detail="Sessão não encontrada.")
 
     @app.get("/history/{session_id}", response_model=HistoryResponse)
     def history(session_id: str, request: Request) -> HistoryResponse:

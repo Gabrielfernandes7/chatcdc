@@ -1,0 +1,19 @@
+mixin session_dialogs()
+  dialog#rename-dialog.modal(aria-labelledby="rename-title")
+    .modal-box
+      h2#rename-title.text-lg.font-semibold Renomear conversa
+      form#rename-form(method="dialog")
+        input#rename-input.input.mt-3.w-full(type="text" maxlength="80" required aria-label="Novo título")
+        .modal-action
+          button.btn(type="button" data-close-dialog="rename-dialog") Cancelar
+          button.btn.btn-primary(type="submit") Salvar
+  dialog#delete-dialog.modal(aria-labelledby="delete-title")
+    .modal-box
+      h2#delete-title.text-lg.font-semibold Excluir conversa?
+      p.mt-2.text-sm
+        | A conversa "
+        strong#delete-name.break-words
+        | " e suas mensagens serão apagadas. Não é possível desfazer.
+      .modal-action
+        button.btn(type="button" data-close-dialog="delete-dialog") Cancelar
+        button#delete-confirm.btn.btn-error(type="button") Excluir

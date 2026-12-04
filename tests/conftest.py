@@ -58,6 +58,10 @@ class FakeModels:
             return "SIM"
         return "Fundamento legal:\nArt. 26.\nExplicação: prazo decadencial (gerado pelo teste)."
 
+    def generate_stream(self, messages: list[dict[str, str]], temperature: float = 0.1):
+        text = self.generate(messages, temperature)
+        yield from (text[start : start + 10] for start in range(0, len(text), 10))
+
 
 @pytest.fixture
 def settings_in(tmp_path: Path) -> Settings:

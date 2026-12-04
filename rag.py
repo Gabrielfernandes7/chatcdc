@@ -7,12 +7,13 @@ semantic retrieval, prompt construction and grounded answer generation.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from typing import Any
 
 import httpx
@@ -83,6 +84,10 @@ class ModelUnavailableError(RagError):
 
 class IndexNotReadyError(RagError):
     """The CDC has not been ingested yet."""
+
+
+class GenerationCancelled(RagError):
+    """The client stopped waiting for the answer."""
 
 
 class IngestionError(RagError):
@@ -159,6 +164,7 @@ class AnswerResult:
     sufficient: bool
     references: list[RetrievedArticle]
     unverified_citations: list[str]
+    cached: bool = False
 
 
 @dataclass(frozen=True)
@@ -413,6 +419,20 @@ class OllamaModels:
             raise ModelUnavailableError(f"Falha no modelo generativo: {error}") from error
         return response.message.content or ""
 
+    def generate_stream(self, messages: list[dict[str, str]], temperature: float = 0.1) -> Iterator[str]:
+        """Yield the answer in pieces. Closing the iterator stops the generation."""
+        try:
+            for part in self._client.chat(
+                model=GENERATIVE_MODEL,
+                messages=messages,
+                options={"temperature": temperature, "num_ctx": 4096},
+                stream=True,
+            ):
+                if part.message.content:
+                    yield part.message.content
+        except (ollama.ResponseError, httpx.HTTPError, ConnectionError) as error:
+            raise ModelUnavailableError(f"Falha no modelo generativo: {error}") from error
+
 
 class CDCAssistant:
     """Coordinates ingestion and question answering. All model calls run one at a time."""
@@ -452,6 +472,7 @@ class CDCAssistant:
                 and last is not None
                 and last["sha256"] == digest
                 and self._vectors.count() > 0
+                and self._db.count_provisions() > 0
             ):
                 return IngestionReport(
                     source_url=self._settings.source_url,
@@ -479,7 +500,10 @@ class CDCAssistant:
                 metadatas=[self._metadata(article) for article in pending],
             )
             removed = self._vectors.delete_missing({article.doc_id for article in articles})
-            ingested_at = self._db.record_ingestion(self._settings.source_url, digest, len(articles))
+            version = self._db.record_ingestion(self._settings.source_url, digest, len(articles))
+            self._db.sync_provisions([self._catalog_row(article) for article in articles], version)
+            ingested_at = utc_now()
+            self._db.clear_answer_cache()
 
             return IngestionReport(
                 source_url=self._settings.source_url,
@@ -490,6 +514,18 @@ class CDCAssistant:
                 skipped=False,
                 ingested_at=ingested_at,
             )
+
+    def _catalog_row(self, article: LegalArticle) -> dict[str, Any]:
+        return {
+            "article_id": article.article_id,
+            "doc_id": article.doc_id,
+            "location": article.location,
+            "body": article.body,
+            "status": article.status,
+            "status_notes": article.status_notes,
+            "source_url": self._settings.source_url,
+            "text_sha256": article.text_sha256,
+        }
 
     def _metadata(self, article: LegalArticle) -> dict[str, Any]:
         return {
@@ -509,52 +545,119 @@ class CDCAssistant:
         (self._settings.documents_dir / "l8078compilado.html").write_bytes(raw)
 
     def retrieve(self, question: str) -> list[RetrievedArticle]:
+        """Return the nearest provisions that are confirmed by the canonical catalogue.
+
+        A hit is kept only if the catalogue has the same article with the same text hash.
+        The reference's text, location and status always come from the catalogue.
+        """
         if self._vectors.count() == 0:
             raise IndexNotReadyError("O CDC ainda não foi indexado. Execute a ingestão antes de perguntar.")
         query_vector = self._models.embed_query(question)
         hits = self._vectors.search(query_vector, self._settings.top_k)
-        return [self._to_retrieved(hit) for hit in hits]
+        catalog = self._db.get_provisions([str(hit.metadata["article_id"]) for hit in hits])
+        retrieved: list[RetrievedArticle] = []
+        for hit in hits:
+            row = catalog.get(str(hit.metadata["article_id"]))
+            if row is None or row["text_sha256"] != hit.metadata.get("text_sha256"):
+                continue  # index and catalogue disagree: do not cite it
+            retrieved.append(
+                RetrievedArticle(
+                    article_id=row["article_id"],
+                    location=row["location"],
+                    body=row["body"],
+                    status=row["status"],
+                    status_notes=row["status_notes"],
+                    source_url=row["source_url"],
+                    distance=hit.distance,
+                )
+            )
+        return retrieved
 
-    def _to_retrieved(self, hit: SearchHit) -> RetrievedArticle:
-        metadata = hit.metadata
-        return RetrievedArticle(
-            article_id=str(metadata["article_id"]),
-            location=str(metadata["location"]),
-            body=hit.document,
-            status=str(metadata["status"]),
-            status_notes=str(metadata["status_notes"]),
-            source_url=str(metadata["source_url"]),
-            distance=hit.distance,
-        )
+    def answer(
+        self,
+        question: str,
+        use_cache: bool = True,
+        on_event: Callable[[str, str], None] | None = None,
+        cancel: Event | None = None,
+    ) -> AnswerResult:
+        """Answer a question grounded in retrieved CDC articles, or refuse if none are relevant.
 
-    def answer(self, question: str) -> AnswerResult:
-        """Answer a question grounded in retrieved CDC articles, or refuse if none are relevant."""
+        ``on_event(kind, text)`` receives "status" updates and "token" pieces of the answer.
+        Setting ``cancel`` raises GenerationCancelled at the next checkpoint.
+        An identical question over the same corpus and settings is served from the cache.
+        """
+
+        def checkpoint(status: str | None = None) -> None:
+            if cancel is not None and cancel.is_set():
+                raise GenerationCancelled("Geração interrompida.")
+            if status and on_event:
+                on_event("status", status)
+
+        key = self._cache_key(question)
+        if use_cache and (cached := self._db.get_cached_answer(key)):
+            references = [RetrievedArticle(**item) for item in cached.pop("references")]
+            return replace(AnswerResult(references=references, **cached), cached=True)
+
         with self._lock:
+            checkpoint("Buscando artigos no CDC…")
             retrieved = self.retrieve(question)
             if not retrieved or retrieved[0].distance > self._settings.max_distance:
-                return AnswerResult(
-                    answer=INSUFFICIENT_CONTEXT_MESSAGE.format(source_url=self._settings.source_url),
-                    sufficient=False,
-                    references=[],
-                    unverified_citations=[],
+                result = self._refusal()
+            else:
+                checkpoint("Verificando se os artigos respondem à pergunta…")
+                relevance = self._models.generate(
+                    build_relevance_messages(question, retrieved), temperature=0.0
                 )
-            relevance = self._models.generate(
-                build_relevance_messages(question, retrieved), temperature=0.0
-            )
-            if not relevance.strip().upper().startswith("SIM"):
-                # Retrieved text is near the question but does not address it: refuse.
-                return AnswerResult(
-                    answer=INSUFFICIENT_CONTEXT_MESSAGE.format(source_url=self._settings.source_url),
-                    sufficient=False,
-                    references=[],
-                    unverified_citations=[],
-                )
-            text = self._models.generate(build_messages(question, retrieved)).strip()
-            known = {article.article_id for article in retrieved}
-            unverified = [cited for cited in extract_cited_articles(text) if cited not in known]
-            return AnswerResult(
-                answer=text,
-                sufficient=True,
-                references=retrieved,
-                unverified_citations=unverified,
-            )
+                if not relevance.strip().upper().startswith("SIM"):
+                    result = self._refusal()
+                else:
+                    checkpoint("Redigindo a resposta…")
+                    text = self._write(build_messages(question, retrieved), on_event, checkpoint)
+                    known = {article.article_id for article in retrieved}
+                    result = AnswerResult(
+                        answer=text,
+                        sufficient=True,
+                        references=retrieved,
+                        unverified_citations=[c for c in extract_cited_articles(text) if c not in known],
+                    )
+            checkpoint()
+            if result.answer:
+                self._db.put_cached_answer(key, asdict(result))
+            return result
+
+    def _write(
+        self,
+        messages: list[dict[str, str]],
+        on_event: Callable[[str, str], None] | None,
+        checkpoint: Callable[[], None],
+    ) -> str:
+        if on_event is None:
+            return self._models.generate(messages).strip()
+        pieces: list[str] = []
+        for piece in self._models.generate_stream(messages):
+            checkpoint()
+            pieces.append(piece)
+            on_event("token", piece)
+        return "".join(pieces).strip()
+
+    def _refusal(self) -> AnswerResult:
+        return AnswerResult(
+            answer=INSUFFICIENT_CONTEXT_MESSAGE.format(source_url=self._settings.source_url),
+            sufficient=False,
+            references=[],
+            unverified_citations=[],
+        )
+
+    def _cache_key(self, question: str) -> str:
+        last = self._db.latest_ingestion()
+        parts = [
+            " ".join(question.split()).casefold(),
+            last["id"] if last else 0,
+            EMBEDDING_MODEL,
+            GENERATIVE_MODEL,
+            SYSTEM_PROMPT,
+            RELEVANCE_SYSTEM_PROMPT,
+            self._settings.top_k,
+            self._settings.max_distance,
+        ]
+        return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()

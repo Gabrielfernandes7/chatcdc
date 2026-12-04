@@ -70,3 +70,67 @@ def test_distance_threshold_refuses_before_calling_the_model(settings_in: Settin
     assistant = _assistant(strict, ExplodingModels())
 
     assert assistant.answer("pergunta qualquer sobre outro assunto").sufficient is False
+
+
+def test_retrieval_drops_hits_whose_text_disagrees_with_the_catalogue(settings_in: Settings) -> None:
+    import sqlite3
+
+    assistant = _assistant(settings_in, FakeModels())
+    with sqlite3.connect(settings_in.sqlite_path) as conn:
+        conn.execute("UPDATE provisions SET text_sha256 = 'divergente'")
+
+    assert assistant.retrieve("Qual o prazo para reclamar de vício aparente?") == []
+
+
+def test_references_take_text_and_status_from_the_catalogue(settings_in: Settings) -> None:
+    import sqlite3
+
+    assistant = _assistant(settings_in, FakeModels())
+    with sqlite3.connect(settings_in.sqlite_path) as conn:
+        conn.execute("UPDATE provisions SET status = 'revogado' WHERE article_id = 'Art. 26'")
+
+    retrieved = assistant.retrieve("Qual o prazo para reclamar de vício aparente?")
+    art26 = [article for article in retrieved if article.article_id == "Art. 26"]
+
+    assert art26 and art26[0].status == "revogado"
+
+
+class CountingModels(FakeModels):
+    calls = 0
+
+    def generate(self, messages, temperature=0.1):
+        self.calls += 1
+        return super().generate(messages, temperature)
+
+
+def test_identical_question_is_served_from_cache_until_reindexed(settings_in: Settings) -> None:
+    models = CountingModels()
+    assistant = _assistant(settings_in, models)
+
+    first = assistant.answer("Qual o prazo para reclamar?")
+    second = assistant.answer("  qual o PRAZO para reclamar? ")
+    calls_after_hit = models.calls
+    assistant.answer("Qual o prazo para reclamar?", use_cache=False)
+    assistant.ingest(force=True)
+    after_reindex = assistant.answer("Qual o prazo para reclamar?")
+
+    assert first.cached is False and second.cached is True
+    assert second.answer == first.answer and second.references == first.references
+    assert calls_after_hit == 2  # relevance gate + answer, only once
+    assert after_reindex.cached is False
+
+
+def test_cancelled_generation_raises_and_is_not_cached(settings_in: Settings) -> None:
+    from threading import Event
+
+    assistant = _assistant(settings_in, FakeModels())
+    cancel = Event()
+
+    def on_event(kind: str, text: str) -> None:
+        if kind == "token":
+            cancel.set()
+
+    with pytest.raises(rag.GenerationCancelled):
+        assistant.answer("Qual o prazo para reclamar?", on_event=on_event, cancel=cancel)
+
+    assert assistant.answer("Qual o prazo para reclamar?").cached is False

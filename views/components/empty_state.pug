@@ -1,0 +1,32 @@
+mixin empty_state()
+  section#empty.m-auto.flex.w-full.max-w-2xl.flex-col.items-center.gap-5.py-4.text-center
+    span.brand-mark.brand-mark-lg
+      +icon("/static/icons.svg#scale")
+    div
+      h2.text-2xl.font-semibold.tracking-tight Como posso ajudar?
+      p.mt-1.text-sm.opacity-70 Cada resposta mostra os artigos do CDC em que se baseia.
+    div(class="grid w-full grid-cols-1 gap-3 sm:grid-cols-2")
+      button.suggestion(type="button" data-question="Qual é o prazo para reclamar de vício aparente?")
+        span.suggestion-icon
+          +icon("/static/icons.svg#clock")
+        span
+          span.block.text-sm.font-semibold Prazos para reclamar
+          span.block.text-xs.opacity-70 Qual é o prazo para reclamar de vício aparente?
+      button.suggestion(type="button" data-question="Posso desistir de uma compra feita pela internet?")
+        span.suggestion-icon
+          +icon("/static/icons.svg#cart")
+        span
+          span.block.text-sm.font-semibold Compras pela internet
+          span.block.text-xs.opacity-70 Posso desistir de uma compra feita pela internet?
+      button.suggestion(type="button" data-question="O que o CDC diz sobre cobrança de dívidas?")
+        span.suggestion-icon
+          +icon("/static/icons.svg#wallet")
+        span
+          span.block.text-sm.font-semibold Cobrança de dívidas
+          span.block.text-xs.opacity-70 O que o CDC diz sobre cobrança de dívidas?
+      button.suggestion(type="button" data-question="Quais são os direitos básicos do consumidor?")
+        span.suggestion-icon
+          +icon("/static/icons.svg#shield")
+        span
+          span.block.text-sm.font-semibold Direitos básicos
+          span.block.text-xs.opacity-70 Quais são os direitos básicos do consumidor?

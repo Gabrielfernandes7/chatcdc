@@ -31,6 +31,14 @@ def test_home_page_is_rendered_from_pug(client) -> None:
     assert "{{" not in response.text and "{%" not in response.text
 
 
+def test_static_assets_are_served(client) -> None:
+    css = client.get("/static/css/app.css")
+    js = client.get("/static/js/chat.js")
+
+    assert css.status_code == 200 and "chatcdc" in css.text
+    assert js.status_code == 200 and "fetch(" in js.text
+
+
 def test_health_reports_status_and_index_size(client) -> None:
     body = client.get("/health").json()
 
@@ -98,3 +106,64 @@ def test_unknown_session_is_not_found(client) -> None:
 
 def test_question_length_is_validated(client) -> None:
     assert client.post("/chat", json={"question": "a"}).status_code == 422
+
+
+def test_sessions_list_shows_past_conversations_most_recent_first(client) -> None:
+    client.post("/admin/ingest/cdc", headers={"X-Admin-Token": "secret-token"})
+    first = client.post("/chat", json={"question": "Primeira pergunta sobre prazos?"}).json()
+    second = client.post("/chat", json={"question": "Segunda pergunta sobre cobrança?"}).json()
+
+    sessions = client.get("/sessions").json()["sessions"]
+
+    assert [s["session_id"] for s in sessions] == [second["session_id"], first["session_id"]]
+    assert sessions[0]["title"] == "Segunda pergunta sobre cobrança?"
+    assert sessions[0]["message_count"] == 2
+
+
+def test_session_crud(client) -> None:
+    created = client.post("/sessions", json={"title": "  Minha   conversa "})
+    session_id = created.json()["session_id"]
+    assert created.status_code == 201
+    assert created.json()["title"] == "Minha conversa"
+
+    renamed = client.patch(f"/sessions/{session_id}", json={"title": "Prazos"})
+    assert renamed.json()["title"] == "Prazos"
+    assert client.get("/sessions").json()["sessions"][0]["title"] == "Prazos"
+
+    assert client.delete(f"/sessions/{session_id}").status_code == 204
+    assert client.get("/sessions").json()["sessions"] == []
+    assert client.get(f"/history/{session_id}").status_code == 404
+
+
+def test_session_crud_rejects_blank_title_and_unknown_id(client) -> None:
+    session_id = client.post("/sessions").json()["session_id"]
+
+    assert client.patch(f"/sessions/{session_id}", json={"title": "   "}).status_code == 422
+    assert client.patch("/sessions/naoexiste", json={"title": "x"}).status_code == 404
+    assert client.delete("/sessions/naoexiste").status_code == 404
+
+
+def test_page_sends_security_headers(client) -> None:
+    assert "default-src 'self'" in client.get("/").headers["content-security-policy"]
+
+
+def test_chat_stream_emits_progress_then_stores_the_answer(client) -> None:
+    import json
+
+    client.post("/admin/ingest/cdc", headers={"X-Admin-Token": "secret-token"})
+    response = client.post("/chat/stream", json={"question": "Qual o prazo para reclamar?"})
+    events = [json.loads(line) for line in response.text.splitlines()]
+
+    assert {"status", "token"} <= {event["type"] for event in events}
+    done = events[-1]
+    assert done["type"] == "done"
+    streamed = "".join(e["text"] for e in events if e["type"] == "token")
+    assert streamed.strip() == done["answer"]
+    assert len(client.get(f"/history/{done['session_id']}").json()["messages"]) == 2
+
+
+def test_chat_stream_reports_errors_as_events(client) -> None:
+    response = client.post("/chat/stream", json={"question": "Qual o prazo?"})
+
+    assert '"type": "error"' in response.text
+    assert client.get("/sessions").json()["sessions"] == []

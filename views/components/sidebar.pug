@@ -1,0 +1,18 @@
+mixin sessions_sidebar()
+  div#backdrop(class="hidden fixed inset-0 z-20 bg-black opacity-40 md:hidden")
+  aside#sidebar(class="fixed inset-y-0 left-0 z-30 hidden w-72 max-w-full flex-col gap-3 border-r border-base-300 bg-base-100 p-3 md:static md:flex md:shrink-0" aria-label="Conversas")
+    .flex.items-center.gap-2.px-1.py-1
+      span.brand-mark
+        +icon("/static/icons.svg#scale")
+      span.font-semibold ChatCDC
+    .flex.items-center.gap-2
+      button#new-chat.btn.btn-primary.btn-sm.flex-1(type="button")
+        +icon("/static/icons.svg#plus")
+        | Nova conversa
+      button#close-sidebar.btn.btn-ghost.btn-sm.btn-square(class="md:hidden" type="button" aria-label="Fechar conversas")
+        +icon("/static/icons.svg#close")
+    label.input.input-sm.w-full
+      +icon("/static/icons.svg#search")
+      input#session-search(type="search" placeholder="Buscar conversas" aria-label="Buscar conversas" autocomplete="off")
+    p#sessions-empty.px-1.text-sm.opacity-70 Nenhuma conversa ainda.
+    div#session-list.min-h-0.flex-1.overflow-y-auto

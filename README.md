@@ -17,6 +17,21 @@ tests/            Testes unitários, de API e de integração (opcional)
 data/             Gerado: chatcdc.db, chroma/, documents/l8078compilado.html
 ```
 
+## Interface e CSS
+
+- Tokens do documento de UI/UX em `static/css/src/app.css` (tema daisyUI `chatcdc`).
+- daisyUI 5.8.3 vendorizado em `vendor/daisyui/` (sem Node.js em produção).
+- O CSS final `static/css/app.css` é gerado com o Tailwind standalone CLI (versão em `tools/TAILWIND_VERSION`):
+
+  ```bash
+  ./scripts/build_css.sh
+  ```
+
+  Rode novamente sempre que mudar classes em `views/` ou `static/js/`. O binário é baixado para `tools/bin/` e não é versionado.
+- Componentes Pug em `views/components/` (mixins `app_header`, `empty_state`, `chat_composer`).
+- Componentes JavaScript em `static/js/components.js` (bolhas, cartões de dispositivo, avisos); controlador em `static/js/chat.js`.
+- Textos da API sempre entram com `textContent`, nunca como HTML.
+
 ## Requisitos
 
 - Python 3.11 ou superior (o projeto foi validado com Python 3.14 no macOS).
@@ -73,8 +88,18 @@ Endpoints:
 | GET | `/` | Interface de chat |
 | GET | `/health` | Status, acesso ao Ollama e número de artigos indexados |
 | POST | `/admin/ingest/cdc` | Baixa, processa e indexa o CDC (exige `X-Admin-Token`) |
-| POST | `/chat` | Envia uma pergunta (`session_id` opcional) |
+| POST | `/chat` | Envia uma pergunta (`session_id` e `use_cache` opcionais) |
+| POST | `/chat/stream` | O mesmo, em NDJSON: eventos `status`, `token`, `done` ou `error` |
 | GET | `/history/{session_id}` | Histórico de uma sessão |
+| GET | `/sessions` | Lista as conversas, pela atividade mais recente |
+| POST | `/sessions` | Cria uma conversa (título opcional) |
+| PATCH | `/sessions/{session_id}` | Renomeia (1 a 80 caracteres) |
+| DELETE | `/sessions/{session_id}` | Exclui a conversa e suas mensagens |
+
+A interface cria a conversa na primeira pergunta e permite buscar, renomear e excluir.
+Não há autenticação: qualquer pessoa com acesso ao endereço vê e apaga as conversas. Use apenas em `127.0.0.1`.
+
+Ícones próprios ficam em `static/icons.svg` (sprite) e `static/favicon.svg`.
 
 ## Ingestão do CDC
 
@@ -107,6 +132,19 @@ Comportamento:
   - `vetado`: o artigo inteiro é "(Vetado)".
   - `revogado`: indicado como "(Revogado)".
 - Na resposta, o status aparece junto de cada dispositivo.
+
+## Catálogo canônico de dispositivos
+
+A tabela `provisions` no SQLite é a fonte da verdade para texto, status, localização e fonte de cada artigo. Cada linha tem uma `version`: o id da ingestão que alterou o texto pela última vez.
+
+- Na recuperação, um resultado do ChromaDB só é usado se o catálogo tiver o mesmo artigo com o mesmo hash de texto. Divergências são descartadas e não podem ser citadas.
+- O texto e o status exibidos ao usuário vêm sempre do catálogo, não dos metadados do vetor.
+
+## Cache de respostas
+
+Perguntas idênticas (ignorando maiúsculas e espaços) são respondidas pela tabela `answer_cache` do SQLite, sem chamar os modelos. A chave inclui a versão da ingestão, os modelos, os prompts, `top_k` e o limiar; uma nova ingestão limpa o cache. Não há cache por similaridade: perguntas parecidas podem ter respostas jurídicas diferentes. Limite de 500 entradas. "Gerar novamente" ignora o cache. Excluir uma conversa não remove entradas do cache.
+
+Cada pergunta é respondida de forma independente: o histórico da conversa não é enviado ao modelo.
 
 ## Como uma pergunta é respondida
 
