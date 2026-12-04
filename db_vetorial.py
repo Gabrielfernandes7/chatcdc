@@ -1,0 +1,87 @@
+"""ChromaDB persistence: the CDC vector collection (cosine similarity, local storage)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import chromadb
+
+COLLECTION_NAME = "cdc"
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    """One nearest-neighbour result. ``distance`` is cosine distance (0 = identical)."""
+
+    doc_id: str
+    document: str
+    metadata: dict[str, Any]
+    distance: float
+
+
+class VectorDatabase:
+    """Wraps a persistent ChromaDB collection holding one entry per CDC article."""
+
+    def __init__(self, path: Path, collection_name: str = COLLECTION_NAME) -> None:
+        path.mkdir(parents=True, exist_ok=True)
+        self._client = chromadb.PersistentClient(path=str(path))
+        self._collection = self._client.get_or_create_collection(
+            name=collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+
+    def count(self) -> int:
+        """Return the number of indexed articles."""
+        return self._collection.count()
+
+    def existing_hashes(self) -> dict[str, str]:
+        """Map each indexed document id to the ``text_sha256`` stored with it."""
+        data = self._collection.get(include=["metadatas"])
+        return {
+            doc_id: str(metadata.get("text_sha256", ""))
+            for doc_id, metadata in zip(data["ids"], data["metadatas"])
+        }
+
+    def upsert(
+        self,
+        doc_ids: list[str],
+        embeddings: list[list[float]],
+        documents: list[str],
+        metadatas: list[dict[str, Any]],
+    ) -> None:
+        """Insert or replace entries by stable id, so re-indexing never duplicates them."""
+        if not doc_ids:
+            return
+        self._collection.upsert(
+            ids=doc_ids,
+            embeddings=embeddings,
+            documents=documents,
+            metadatas=metadatas,
+        )
+
+    def delete_missing(self, keep_ids: set[str]) -> int:
+        """Delete indexed entries that are no longer present in the source. Return how many."""
+        existing_ids = self._collection.get(include=[])["ids"]
+        stale_ids = [doc_id for doc_id in existing_ids if doc_id not in keep_ids]
+        if stale_ids:
+            self._collection.delete(ids=stale_ids)
+        return len(stale_ids)
+
+    def search(self, embedding: list[float], n_results: int) -> list[SearchHit]:
+        """Return the ``n_results`` closest entries to the query embedding."""
+        result = self._collection.query(
+            query_embeddings=[embedding],
+            n_results=n_results,
+            include=["documents", "metadatas", "distances"],
+        )
+        return [
+            SearchHit(doc_id=doc_id, document=document, metadata=dict(metadata), distance=float(distance))
+            for doc_id, document, metadata, distance in zip(
+                result["ids"][0],
+                result["documents"][0],
+                result["metadatas"][0],
+                result["distances"][0],
+            )
+        ]

@@ -1,0 +1,24 @@
+{
+  "description": "Perguntas com artigos do CDC conhecidos como fundamento (answerable) e perguntas fora do escopo do CDC (answerable=false, a resposta esperada é recusa).",
+  "items": [
+    {"id": "q01", "question": "Qual é o prazo para reclamar de vício aparente em produto não durável?", "answerable": true, "expected_articles": ["Art. 26"]},
+    {"id": "q02", "question": "Qual o prazo para reclamar de vício de produto durável?", "answerable": true, "expected_articles": ["Art. 26"]},
+    {"id": "q03", "question": "Posso desistir de uma compra feita pela internet em até sete dias?", "answerable": true, "expected_articles": ["Art. 49"]},
+    {"id": "q04", "question": "Quais são os direitos básicos do consumidor?", "answerable": true, "expected_articles": ["Art. 6"]},
+    {"id": "q05", "question": "Quem é considerado consumidor pelo Código de Defesa do Consumidor?", "answerable": true, "expected_articles": ["Art. 2"]},
+    {"id": "q06", "question": "Quem é o fornecedor segundo o CDC?", "answerable": true, "expected_articles": ["Art. 3"]},
+    {"id": "q07", "question": "A empresa pode enviar um produto que eu não pedi e cobrar por ele?", "answerable": true, "expected_articles": ["Art. 39"]},
+    {"id": "q08", "question": "Quais cláusulas de contrato de consumo são consideradas abusivas?", "answerable": true, "expected_articles": ["Art. 51"]},
+    {"id": "q09", "question": "Quando o fabricante responde pelos danos causados por defeito do produto?", "answerable": true, "expected_articles": ["Art. 12"]},
+    {"id": "q10", "question": "Como fica a responsabilidade do fornecedor por defeito na prestação de serviço?", "answerable": true, "expected_articles": ["Art. 14"]},
+    {"id": "q11", "question": "A cobrança de dívida pode expor o consumidor ao ridículo?", "answerable": true, "expected_articles": ["Art. 42"]},
+    {"id": "q12", "question": "A oferta feita em publicidade obriga o fornecedor?", "answerable": true, "expected_articles": ["Art. 30"]},
+    {"id": "q13", "question": "Como devem ser interpretadas as cláusulas ambíguas de um contrato de consumo?", "answerable": true, "expected_articles": ["Art. 47"]},
+    {"id": "q14", "question": "Um banco de dados de inadimplentes pode manter informações negativas para sempre?", "answerable": true, "expected_articles": ["Art. 43"]},
+    {"id": "q15", "question": "Qual é o prazo de prescrição para pedir reparação por danos causados por fato do produto?", "answerable": true, "expected_articles": ["Art. 27"]},
+    {"id": "q16", "question": "Quais sanções administrativas o CDC prevê para o fornecedor que descumpre a lei?", "answerable": true, "expected_articles": ["Art. 56"]},
+    {"id": "n01", "question": "Qual é a alíquota do ICMS sobre energia elétrica?", "answerable": false, "expected_articles": []},
+    {"id": "n02", "question": "Como funciona a partilha de bens em um divórcio?", "answerable": false, "expected_articles": []},
+    {"id": "n03", "question": "Qual é a pena prevista para o crime de homicídio?", "answerable": false, "expected_articles": []}
+  ]
+}

@@ -1,0 +1,560 @@
+"""RAG pipeline for ChatCDC.
+
+Covers: downloading the CDC, parsing it into articles, embedding and indexing,
+semantic retrieval, prompt construction and grounded answer generation.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from threading import Lock
+from typing import Any
+
+import httpx
+import ollama
+from bs4 import BeautifulSoup
+from bs4.element import Tag
+from dotenv import load_dotenv
+
+from db_relacional import RelationalDatabase, utc_now
+from db_vetorial import SearchHit, VectorDatabase
+
+CDC_SOURCE_URL = "https://www.planalto.gov.br/ccivil_03/leis/l8078compilado.htm"
+EMBEDDING_MODEL = "embeddinggemma-2:270m"
+GENERATIVE_MODEL = "gemma3:4b"
+
+# The official compiled text has about 130 articles; fewer means the page layout changed.
+MIN_EXPECTED_ARTICLES = 100
+
+# Google's documented EmbeddingGemma prompt formats.
+DOCUMENT_PROMPT = "title: {title} | text: {text}"
+QUERY_PROMPT = "task: search result | query: {query}"
+
+INSUFFICIENT_CONTEXT_MESSAGE = (
+    "Não encontrei dispositivos do Código de Defesa do Consumidor suficientemente "
+    "relacionados a esta pergunta, por isso não vou responder com base em suposições. "
+    "Tente reformular a pergunta ou consulte o texto oficial: {source_url}"
+)
+
+SYSTEM_PROMPT = (
+    "Você é o ChatCDC, um assistente que responde perguntas sobre o Código de Defesa "
+    "do Consumidor (Lei nº 8.078/1990).\n"
+    "Regras obrigatórias:\n"
+    "1. Use somente os dispositivos fornecidos no CONTEXTO. Não use conhecimento externo "
+    "e não invente artigos, leis, prazos ou decisões judiciais.\n"
+    "2. Se o CONTEXTO não responder à pergunta, diga claramente que as informações são "
+    "insuficientes.\n"
+    "3. Cite apenas artigos que aparecem no CONTEXTO, no formato \"Art. N\".\n"
+    "4. Organize a resposta em duas partes: \"Fundamento legal:\" (artigos aplicáveis) e "
+    "\"Explicação:\" (sua interpretação, em linguagem simples).\n"
+    "5. Se algum dispositivo tiver status diferente de \"vigente\", mencione isso.\n"
+    "6. Responda em português do Brasil."
+)
+
+RELEVANCE_SYSTEM_PROMPT = (
+    "Você verifica se um texto legal responde a uma pergunta. Responda apenas SIM ou NAO."
+)
+
+_BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
+_ARTICLE_RE = re.compile(r"^Art\.\s*(\d+)[º°o]?(?:\s*-\s*([A-Z]{1,2}))?\s*\.?")
+_HEADING_RE = re.compile(r"^(TÍTULO|CAPÍTULO|SEÇÃO|Seção|SUBSEÇÃO|Subseção)\b")
+_HEADING_LEVELS = {"TÍTULO": 0, "CAPÍTULO": 1, "SEÇÃO": 2, "Seção": 2, "SUBSEÇÃO": 3, "Subseção": 3}
+_END_MARKERS = ("Brasília,", "Este texto não substitui")
+_CITATION_RE = re.compile(r"\b[Aa]rt\.?\s*(\d+)(?:\s*-\s*([A-Z]{1,2})\b)?")
+_VETO_RE = re.compile(r"\(Vetad[oa]\)")
+
+
+class RagError(Exception):
+    """Base class for errors the HTTP layer reports to the client."""
+
+
+class ModelUnavailableError(RagError):
+    """Ollama is unreachable or the requested model failed."""
+
+
+class IndexNotReadyError(RagError):
+    """The CDC has not been ingested yet."""
+
+
+class IngestionError(RagError):
+    """The CDC could not be downloaded or parsed reliably."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    sqlite_path: Path
+    chroma_path: Path
+    documents_dir: Path
+    source_url: str = CDC_SOURCE_URL
+    top_k: int = 4
+    # Cosine distance above which the best match is considered unrelated (0 = identical).
+    # Calibrate with eval/run_eval.py; see README.
+    max_distance: float = 0.35
+    ollama_timeout: float = 180.0
+    admin_token: str = ""
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        load_dotenv()
+        data_dir = Path(os.getenv("CHATCDC_DATA_DIR", "data"))
+        return cls(
+            sqlite_path=Path(os.getenv("CHATCDC_SQLITE_PATH", str(data_dir / "chatcdc.db"))),
+            chroma_path=Path(os.getenv("CHATCDC_CHROMA_PATH", str(data_dir / "chroma"))),
+            documents_dir=Path(os.getenv("CHATCDC_DOCUMENTS_DIR", str(data_dir / "documents"))),
+            source_url=os.getenv("CDC_SOURCE_URL", CDC_SOURCE_URL),
+            top_k=int(os.getenv("CHATCDC_TOP_K", "4")),
+            max_distance=float(os.getenv("CHATCDC_MAX_DISTANCE", "0.35")),
+            ollama_timeout=float(os.getenv("OLLAMA_TIMEOUT", "180")),
+            admin_token=os.getenv("ADMIN_TOKEN", ""),
+        )
+
+
+@dataclass(frozen=True)
+class LegalArticle:
+    """One article of the CDC, kept with its full text and hierarchy."""
+
+    number: int
+    suffix: str  # "" or a letter suffix such as "A" in "Art. 36-A"
+    location: str  # e.g. "TÍTULO I — Da Política ... › CAPÍTULO I — ..."
+    body: str  # literal article text, including its paragraphs, items and subsections
+    status: str  # vigente | vigente_com_marcacoes | vetado | revogado
+    status_notes: str
+
+    @property
+    def article_id(self) -> str:
+        return f"Art. {self.number}" + (f"-{self.suffix}" if self.suffix else "")
+
+    @property
+    def doc_id(self) -> str:
+        return "cdc-art-" + str(self.number) + (f"-{self.suffix}" if self.suffix else "")
+
+    @property
+    def text_sha256(self) -> str:
+        return hashlib.sha256(f"{self.location}\n{self.body}".encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class RetrievedArticle:
+    article_id: str
+    location: str
+    body: str
+    status: str
+    status_notes: str
+    source_url: str
+    distance: float
+
+
+@dataclass(frozen=True)
+class AnswerResult:
+    answer: str
+    sufficient: bool
+    references: list[RetrievedArticle]
+    unverified_citations: list[str]
+
+
+@dataclass(frozen=True)
+class IngestionReport:
+    source_url: str
+    sha256: str
+    articles_found: int
+    articles_embedded: int
+    articles_removed: int
+    skipped: bool
+    ingested_at: str | None
+
+
+@dataclass
+class _ArticleBuilder:
+    number: int
+    suffix: str
+    location: str
+    parts: list[str] = field(default_factory=list)
+    struck: list[str] = field(default_factory=list)
+
+    def build(self) -> LegalArticle:
+        body = " ".join(self.parts)
+        status, notes = _classify_status(body, self.struck)
+        return LegalArticle(self.number, self.suffix, self.location, body, status, notes)
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
+
+
+def _extract_struck(paragraph: Tag) -> list[str]:
+    """Remove struck-through fragments from the paragraph and return them."""
+    fragments: list[str] = []
+    for tag in paragraph.find_all(["s", "strike", "del"]):
+        fragment = _clean(tag.get_text())
+        if fragment:
+            fragments.append(fragment)
+        tag.decompose()
+    return fragments
+
+
+def _classify_status(body: str, struck: list[str]) -> tuple[str, str]:
+    """Derive a legal status from markers in the official text.
+
+    Nothing is assumed beyond the markers: when the source shows any mark of
+    amendment, veto or strike-through, the article is flagged for verification.
+    """
+    if re.search(r"\(Revogad[oa]\)", body):
+        return "revogado", "Indicado como revogado no texto oficial."
+    rest = re.sub(r"^Art\.[^.]*\.\s*", "", body).strip()
+    if re.fullmatch(r"\(Vetad[oa]\)\.?", rest):
+        return "vetado", "Dispositivo vetado no texto oficial."
+
+    markers: list[str] = []
+    if _VETO_RE.search(body):
+        markers.append("contém parágrafos ou incisos vetados")
+    if "Redação dada" in body:
+        markers.append("contém redação alterada por lei posterior")
+    if "Incluíd" in body:
+        markers.append("contém dispositivos incluídos por lei posterior")
+    if struck:
+        shown = "; ".join(fragment[:80] for fragment in struck[:3])
+        markers.append(f"contém trechos riscados na fonte, excluídos deste texto: {shown}")
+    if markers:
+        return (
+            "vigente_com_marcacoes",
+            "; ".join(markers) + ". Confira a redação atual no texto oficial.",
+        )
+    return "vigente", ""
+
+
+def parse_cdc_html(html: str) -> list[LegalArticle]:
+    """Parse the official CDC HTML into articles that keep their chapter hierarchy.
+
+    Each article contains its own paragraphs (§), items (I, II, ...) and subsections
+    (a, b, ...). Struck-through text is excluded from the body and recorded as a status note.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    levels: list[str | None] = [None, None, None, None]
+    pending_heading_level: int | None = None
+    current: _ArticleBuilder | None = None
+    articles: list[LegalArticle] = []
+    seen_ids: set[str] = set()
+
+    def flush() -> None:
+        nonlocal current
+        if current is None:
+            return
+        article = current.build()
+        if article.doc_id in seen_ids:
+            raise IngestionError(f"Artigo duplicado no texto oficial: {article.article_id}")
+        seen_ids.add(article.doc_id)
+        articles.append(article)
+        current = None
+
+    for paragraph in soup.find_all("p"):
+        struck = _extract_struck(paragraph)
+        text = _clean(paragraph.get_text())
+        if current is not None and struck:
+            current.struck.extend(struck)
+        if not text:
+            continue
+        if text.startswith(_END_MARKERS):
+            break
+
+        article_match = _ARTICLE_RE.match(text)
+        heading_match = _HEADING_RE.match(text)
+
+        if heading_match:
+            flush()
+            level = _HEADING_LEVELS[heading_match.group(1)]
+            levels[level] = text
+            for deeper in range(level + 1, len(levels)):
+                levels[deeper] = None
+            pending_heading_level = level
+            continue
+
+        if article_match is None and pending_heading_level is not None:
+            # The line after a heading carries its name, e.g. "Da Proteção Contratual".
+            levels[pending_heading_level] = f"{levels[pending_heading_level]} — {text}"
+            pending_heading_level = None
+            continue
+        pending_heading_level = None
+
+        if article_match:
+            flush()
+            location = " › ".join(level for level in levels if level)
+            current = _ArticleBuilder(
+                number=int(article_match.group(1)),
+                suffix=article_match.group(2) or "",
+                location=location,
+                parts=[text],
+            )
+        elif current is not None:
+            current.parts.append(text)
+
+    flush()
+    return articles
+
+
+def decode_cdc_bytes(raw: bytes) -> str:
+    """Decode the planalto.gov.br page. It is usually Windows-1252/ISO-8859-1, not UTF-8."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
+def download_cdc(url: str) -> bytes:
+    """Download the official CDC page."""
+    try:
+        response = httpx.get(
+            url,
+            headers={"User-Agent": _BROWSER_USER_AGENT},
+            timeout=60.0,
+            follow_redirects=True,
+        )
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        raise IngestionError(f"Falha ao baixar o CDC de {url}: {error}") from error
+    return response.content
+
+
+def _citation_id(match: re.Match[str]) -> str:
+    return f"Art. {int(match.group(1))}" + (f"-{match.group(2)}" if match.group(2) else "")
+
+
+def extract_cited_articles(text: str) -> list[str]:
+    """Return the unique article identifiers mentioned in a generated answer, in order."""
+    seen: list[str] = []
+    for match in _CITATION_RE.finditer(text):
+        article_id = _citation_id(match)
+        if article_id not in seen:
+            seen.append(article_id)
+    return seen
+
+
+def build_messages(question: str, articles: list[RetrievedArticle]) -> list[dict[str, str]]:
+    """Build the chat messages sent to Gemma. The context is the literal legal text."""
+    blocks = [
+        f"[{article.article_id} | status: {article.status}]\n{article.body}"
+        for article in articles
+    ]
+    context = "\n\n".join(blocks)
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": f"CONTEXTO:\n{context}\n\nPERGUNTA: {question}"},
+    ]
+
+
+def build_relevance_messages(question: str, articles: list[RetrievedArticle]) -> list[dict[str, str]]:
+    """Yes/no gate: does the retrieved text really address the question?"""
+    context = "\n\n".join(f"[{article.article_id}]\n{article.body}" for article in articles)
+    return [
+        {"role": "system", "content": RELEVANCE_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"TEXTO:\n{context}\n\nPERGUNTA: {question}\n\n"
+                "O TEXTO trata diretamente do assunto da pergunta, a ponto de permitir respondê-la? "
+                "Responda SIM ou NAO."
+            ),
+        },
+    ]
+
+
+class OllamaModels:
+    """Embeddings and text generation through a local Ollama server."""
+
+    _BATCH_SIZE = 8
+
+    def __init__(self, timeout: float) -> None:
+        self._client = ollama.Client(timeout=timeout)
+
+    def is_available(self) -> bool:
+        try:
+            self._client.list()
+        except (ollama.ResponseError, httpx.HTTPError, ConnectionError):
+            return False
+        return True
+
+    def _embed(self, inputs: list[str]) -> list[list[float]]:
+        try:
+            response = self._client.embed(model=EMBEDDING_MODEL, input=inputs)
+        except (ollama.ResponseError, httpx.HTTPError, ConnectionError) as error:
+            raise ModelUnavailableError(f"Falha no modelo de embedding: {error}") from error
+        return [list(vector) for vector in response["embeddings"]]
+
+    def embed_documents(self, articles: list[LegalArticle]) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for start in range(0, len(articles), self._BATCH_SIZE):
+            batch = articles[start : start + self._BATCH_SIZE]
+            inputs = [
+                DOCUMENT_PROMPT.format(title=article.location or "none", text=f"{article.article_id}. {article.body}")
+                for article in batch
+            ]
+            vectors.extend(self._embed(inputs))
+        return vectors
+
+    def embed_query(self, question: str) -> list[float]:
+        return self._embed([QUERY_PROMPT.format(query=question)])[0]
+
+    def generate(self, messages: list[dict[str, str]], temperature: float = 0.1) -> str:
+        try:
+            response = self._client.chat(
+                model=GENERATIVE_MODEL,
+                messages=messages,
+                options={"temperature": temperature, "num_ctx": 4096},
+            )
+        except (ollama.ResponseError, httpx.HTTPError, ConnectionError) as error:
+            raise ModelUnavailableError(f"Falha no modelo generativo: {error}") from error
+        return response.message.content or ""
+
+
+class CDCAssistant:
+    """Coordinates ingestion and question answering. All model calls run one at a time."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        db: RelationalDatabase,
+        vectors: VectorDatabase,
+        models: OllamaModels,
+        fetch: Callable[[str], bytes] = download_cdc,
+    ) -> None:
+        self._settings = settings
+        self._db = db
+        self._vectors = vectors
+        self._models = models
+        self._fetch = fetch
+        self._lock = Lock()
+
+    @property
+    def indexed_articles(self) -> int:
+        return self._vectors.count()
+
+    def ollama_available(self) -> bool:
+        return self._models.is_available()
+
+    def ingest(self, force: bool = False) -> IngestionReport:
+        """Download, parse and index the CDC. Unchanged articles are not re-embedded."""
+        with self._lock:
+            raw = self._fetch(self._settings.source_url)
+            digest = hashlib.sha256(raw).hexdigest()
+            self._save_source(raw)
+
+            last = self._db.latest_ingestion()
+            if (
+                not force
+                and last is not None
+                and last["sha256"] == digest
+                and self._vectors.count() > 0
+            ):
+                return IngestionReport(
+                    source_url=self._settings.source_url,
+                    sha256=digest,
+                    articles_found=last["articles_found"],
+                    articles_embedded=0,
+                    articles_removed=0,
+                    skipped=True,
+                    ingested_at=last["ingested_at"],
+                )
+
+            articles = parse_cdc_html(decode_cdc_bytes(raw))
+            if len(articles) < MIN_EXPECTED_ARTICLES:
+                raise IngestionError(
+                    f"Foram encontrados apenas {len(articles)} artigos; o layout da fonte pode ter mudado."
+                )
+
+            existing = self._vectors.existing_hashes()
+            pending = [article for article in articles if existing.get(article.doc_id) != article.text_sha256]
+            embeddings = self._models.embed_documents(pending)
+            self._vectors.upsert(
+                doc_ids=[article.doc_id for article in pending],
+                embeddings=embeddings,
+                documents=[article.body for article in pending],
+                metadatas=[self._metadata(article) for article in pending],
+            )
+            removed = self._vectors.delete_missing({article.doc_id for article in articles})
+            ingested_at = self._db.record_ingestion(self._settings.source_url, digest, len(articles))
+
+            return IngestionReport(
+                source_url=self._settings.source_url,
+                sha256=digest,
+                articles_found=len(articles),
+                articles_embedded=len(pending),
+                articles_removed=removed,
+                skipped=False,
+                ingested_at=ingested_at,
+            )
+
+    def _metadata(self, article: LegalArticle) -> dict[str, Any]:
+        return {
+            "article_id": article.article_id,
+            "number": article.number,
+            "suffix": article.suffix,
+            "location": article.location,
+            "status": article.status,
+            "status_notes": article.status_notes,
+            "source_url": self._settings.source_url,
+            "text_sha256": article.text_sha256,
+            "indexed_at": utc_now(),
+        }
+
+    def _save_source(self, raw: bytes) -> None:
+        self._settings.documents_dir.mkdir(parents=True, exist_ok=True)
+        (self._settings.documents_dir / "l8078compilado.html").write_bytes(raw)
+
+    def retrieve(self, question: str) -> list[RetrievedArticle]:
+        if self._vectors.count() == 0:
+            raise IndexNotReadyError("O CDC ainda não foi indexado. Execute a ingestão antes de perguntar.")
+        query_vector = self._models.embed_query(question)
+        hits = self._vectors.search(query_vector, self._settings.top_k)
+        return [self._to_retrieved(hit) for hit in hits]
+
+    def _to_retrieved(self, hit: SearchHit) -> RetrievedArticle:
+        metadata = hit.metadata
+        return RetrievedArticle(
+            article_id=str(metadata["article_id"]),
+            location=str(metadata["location"]),
+            body=hit.document,
+            status=str(metadata["status"]),
+            status_notes=str(metadata["status_notes"]),
+            source_url=str(metadata["source_url"]),
+            distance=hit.distance,
+        )
+
+    def answer(self, question: str) -> AnswerResult:
+        """Answer a question grounded in retrieved CDC articles, or refuse if none are relevant."""
+        with self._lock:
+            retrieved = self.retrieve(question)
+            if not retrieved or retrieved[0].distance > self._settings.max_distance:
+                return AnswerResult(
+                    answer=INSUFFICIENT_CONTEXT_MESSAGE.format(source_url=self._settings.source_url),
+                    sufficient=False,
+                    references=[],
+                    unverified_citations=[],
+                )
+            relevance = self._models.generate(
+                build_relevance_messages(question, retrieved), temperature=0.0
+            )
+            if not relevance.strip().upper().startswith("SIM"):
+                # Retrieved text is near the question but does not address it: refuse.
+                return AnswerResult(
+                    answer=INSUFFICIENT_CONTEXT_MESSAGE.format(source_url=self._settings.source_url),
+                    sufficient=False,
+                    references=[],
+                    unverified_citations=[],
+                )
+            text = self._models.generate(build_messages(question, retrieved)).strip()
+            known = {article.article_id for article in retrieved}
+            unverified = [cited for cited in extract_cited_articles(text) if cited not in known]
+            return AnswerResult(
+                answer=text,
+                sufficient=True,
+                references=retrieved,
+                unverified_citations=unverified,
+            )

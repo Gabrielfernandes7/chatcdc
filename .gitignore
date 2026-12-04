@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets and local configuration
+.env
+
+# Local data: SQLite database, ChromaDB index and the downloaded CDC page
+data/
+eval/results.json

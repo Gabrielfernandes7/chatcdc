@@ -1,0 +1,20 @@
+# Runtime dependencies (validated against Python 3.14 on macOS; Python 3.11+ required).
+fastapi==0.165.0
+starlette==1.10.0
+uvicorn==0.55.0
+pydantic==2.14.4
+ollama==0.6.4
+chromadb==1.5.9
+# ChromaDB 1.5.9 needs this exact OpenTelemetry set; newer releases fail at import time.
+opentelemetry-api==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-proto==1.45.3
+opentelemetry-exporter-otlp-proto-common==1.45.3
+opentelemetry-exporter-otlp-proto-grpc==1.45.3
+opentelemetry-exporter-otlp-common==0.66b3
+opentelemetry-semantic-conventions==0.66b3
+beautifulsoup4==4.15.0
+httpx==0.29.0
+python-dotenv==1.2.4
+pypugjs==7.0.0
+Jinja2==3.1.6
