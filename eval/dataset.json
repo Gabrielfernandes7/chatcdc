@@ -1,5 +1,5 @@
 {
-  "description": "Perguntas com artigos do CDC conhecidos como fundamento (answerable) e perguntas fora do escopo do CDC (answerable=false, a resposta esperada é recusa).",
+  "description": "Perguntas com artigos do CDC conhecidos como fundamento (answerable) e perguntas fora do escopo do CDC (answerable=false, a resposta esperada é recusa). Prefixos: q=CDC, d=decreto, n=fora do escopo, h=linguagem coloquial, escritas antes da indexação por trechos.",
   "items": [
     {"id": "q01", "question": "Qual é o prazo para reclamar de vício aparente em produto não durável?", "answerable": true, "expected_articles": ["Art. 26"]},
     {"id": "q02", "question": "Qual o prazo para reclamar de vício de produto durável?", "answerable": true, "expected_articles": ["Art. 26"]},
@@ -23,6 +23,18 @@
     {"id": "d01", "question": "Quais informações sobre a empresa um site de vendas precisa mostrar?", "answerable": true, "expected_articles": ["Art. 2 (Decreto 7.962/2013)"]},
     {"id": "d02", "question": "O que um site de compras coletivas deve informar ao consumidor?", "answerable": true, "expected_articles": ["Art. 3 (Decreto 7.962/2013)"]},
     {"id": "d03", "question": "Em quanto tempo a loja virtual deve responder a uma reclamação no atendimento eletrônico?", "answerable": true, "expected_articles": ["Art. 4 (Decreto 7.962/2013)"]},
-    {"id": "d04", "question": "Como a loja virtual deve permitir que eu exerça o arrependimento?", "answerable": true, "expected_articles": ["Art. 5 (Decreto 7.962/2013)"]}
+    {"id": "d04", "question": "Como a loja virtual deve permitir que eu exerça o arrependimento?", "answerable": true, "expected_articles": ["Art. 5 (Decreto 7.962/2013)"]},
+    {"id": "h01", "question": "A loja só me vende o celular se eu levar o seguro junto. Isso pode?", "answerable": true, "expected_articles": ["Art. 39"]},
+    {"id": "h02", "question": "O banco mandou um cartão de crédito para minha casa sem eu pedir. E agora?", "answerable": true, "expected_articles": ["Art. 39"]},
+    {"id": "h03", "question": "Meu nome está sujo há sete anos, isso ainda pode aparecer?", "answerable": true, "expected_articles": ["Art. 43"]},
+    {"id": "h04", "question": "Colocaram meu nome numa lista de devedores sem me avisar.", "answerable": true, "expected_articles": ["Art. 43"]},
+    {"id": "h05", "question": "Me cobraram um valor errado e eu paguei. Recebo de volta em dobro?", "answerable": true, "expected_articles": ["Art. 42"]},
+    {"id": "h06", "question": "O anúncio prometia um preço e na hora a loja não quis cumprir.", "answerable": true, "expected_articles": ["Art. 35"]},
+    {"id": "h07", "question": "A geladeira quebrou e passou um mês sem conserto. O que posso exigir?", "answerable": true, "expected_articles": ["Art. 18"]},
+    {"id": "h08", "question": "O contrato tem condições que nunca me mostraram antes. Sou obrigado a cumprir?", "answerable": true, "expected_articles": ["Art. 46"]},
+    {"id": "h09", "question": "A oficina consertou meu carro sem eu aprovar o orçamento.", "answerable": true, "expected_articles": ["Art. 39"]},
+    {"id": "h10", "question": "Um remédio me fez mal e o fabricante diz que não teve culpa.", "answerable": true, "expected_articles": ["Art. 12"]},
+    {"id": "h11", "question": "A propaganda mentiu sobre o produto. Isso é proibido?", "answerable": true, "expected_articles": ["Art. 37"]},
+    {"id": "h12", "question": "Se eu quitar o empréstimo antes, tenho desconto nos juros?", "answerable": true, "expected_articles": ["Art. 52"]}
   ]
 }

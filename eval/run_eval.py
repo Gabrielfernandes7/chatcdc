@@ -86,6 +86,11 @@ def run(generate: bool) -> dict:
         "top1_distance_answerable": _range(r["top1_distance"] for r in answerable),
         "top1_distance_out_of_scope": _range(r["top1_distance"] for r in unanswerable),
     }
+    # Recall by question group (id prefix), so easy questions do not hide hard ones.
+    summary["recall_at_k_by_group"] = {
+        group: _mean(r["recall_at_k"] for r in answerable if r["id"][0] == group)
+        for group in sorted({r["id"][0] for r in answerable})
+    }
     if generate:
         summary["cited_in_expected_rate"] = _mean(
             1.0 if r["cited_in_expected"] else 0.0 for r in answerable if r.get("cited_in_expected") is not None

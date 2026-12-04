@@ -155,6 +155,12 @@ Perguntas idênticas (ignorando maiúsculas e espaços) são respondidas pela ta
 
 Cada pergunta é respondida de forma independente: o histórico da conversa não é enviado ao modelo.
 
+## Busca: trechos e glossário
+
+- Cada artigo é indexado inteiro e também por parágrafo/inciso. A busca devolve artigos distintos, pelo melhor trecho de cada um.
+- `concepts.json` liga termos do dia a dia a artigos (ex.: "nome sujo" → Art. 43). Até 2 artigos do glossário entram primeiro na lista e dispensam o limite de distância; o portão de relevância continua valendo. A correspondência é por palavra inteira, sem diferenciar acentos. Edite o arquivo e reinicie o app.
+- O glossário só cobre o que foi escrito nele. Ao incluir termos, acrescente também perguntas à avaliação, de preferência de usuários reais.
+
 ## Como uma pergunta é respondida
 
 1. Embedding da pergunta com o prefixo de consulta do EmbeddingGemma.
@@ -183,7 +189,7 @@ O conjunto está em `eval/dataset.json`: 16 perguntas com artigos conhecidos com
 
 ```bash
 .venv/bin/python -m eval.run_eval              # só recuperação (rápido)
-.venv/bin/python -m eval.run_eval --generate   # também gera respostas (≈ 6 min em CPU)
+.venv/bin/python -m eval.run_eval --generate   # também gera respostas (mais de 10 min em CPU)
 ```
 
 Resultados são gravados em `eval/results.json`.
@@ -204,10 +210,11 @@ Faithfulness (fidelidade ao contexto) e relevância da resposta **não são medi
 
 ### Limitações conhecidas
 
-- **Granularidade:** artigos longos (por exemplo, o art. 39, com vários incisos) geram um vetor diluído. No conjunto atual, Art. 39 e Art. 43 não aparecem entre os 4 primeiros para as perguntas que os têm como fundamento. O próximo passo natural é indexar incisos e parágrafos longos como unidades separadas, mantendo o artigo como metadado.
+- **Vocabulário:** sem um termo do glossário, perguntas muito coloquiais ainda podem não encontrar o artigo certo.
 - **Versão da lei:** a ingestão usa a página compilada do Planalto no momento da execução. Não há histórico de versões.
 - **Modelo pequeno:** o Gemma 3 4B nem sempre segue instruções de formato; por isso o portão de relevância é um passo separado e determinístico no código.
 - **Sem jurisprudência:** o sistema usa apenas o texto do CDC, conforme o escopo.
+
 
 ## Dependências fixadas
 

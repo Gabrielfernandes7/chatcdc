@@ -47,8 +47,8 @@ class FakeModels:
     def is_available(self) -> bool:
         return self._available
 
-    def embed_documents(self, articles: list[LegalArticle]) -> list[list[float]]:
-        return [_embed(f"{article.article_id} {article.body}") for article in articles]
+    def embed_documents(self, documents: list[tuple[str, str]]) -> list[list[float]]:
+        return [_embed(text) for _, text in documents]
 
     def embed_query(self, question: str) -> list[float]:
         return _embed(question)

@@ -36,11 +36,11 @@ class VectorDatabase:
         """Return the number of indexed articles."""
         return self._collection.count()
 
-    def existing_hashes(self) -> dict[str, str]:
-        """Map each indexed document id to the ``text_sha256`` stored with it."""
+    def existing_hashes(self, key: str = "text_sha256") -> dict[str, str]:
+        """Map each indexed document id to the hash stored under ``key``."""
         data = self._collection.get(include=["metadatas"])
         return {
-            doc_id: str(metadata.get("text_sha256", ""))
+            doc_id: str(metadata.get(key, ""))
             for doc_id, metadata in zip(data["ids"], data["metadatas"])
         }
 
@@ -60,6 +60,11 @@ class VectorDatabase:
             documents=documents,
             metadatas=metadatas,
         )
+
+    def update_metadata(self, metadata_by_id: dict[str, dict[str, Any]]) -> None:
+        """Replace the metadata of existing entries without touching their vectors."""
+        if metadata_by_id:
+            self._collection.update(ids=list(metadata_by_id), metadatas=list(metadata_by_id.values()))
 
     def delete_missing(self, keep_ids: set[str], prefix: str = "") -> int:
         """Delete entries with ``prefix`` that are no longer in their source. Return how many."""

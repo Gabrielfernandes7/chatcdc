@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -49,6 +50,19 @@ class Source:
 DECREE_SOURCES = {
     "dec7962": Source("dec7962", "Decreto 7.962/2013", DECREE_7962_URL, 9, "d7962.html"),
 }
+
+# Bump when the way articles become vectors changes, so the next ingestion reindexes.
+INDEX_VERSION = "units-2"
+# Bump when the context sent to the model changes, so cached answers are not reused.
+PROMPT_VERSION = "excerpt-1"
+# Room for four long articles (e.g. arts. 39 and 51) plus the answer, without truncation.
+NUM_CTX = 8192
+# Candidates fetched per wanted article, since several vectors can belong to one article.
+CANDIDATES_PER_ARTICLE = 8
+
+# Curated everyday vocabulary mapped to CDC articles (see README).
+CONCEPTS_PATH = Path(__file__).resolve().parent / "concepts.json"
+MAX_CONCEPT_ARTICLES = 2
 
 # Google's documented EmbeddingGemma prompt formats.
 DOCUMENT_PROMPT = "title: {title} | text: {text}"
@@ -159,6 +173,27 @@ class LegalArticle:
     status_notes: str
     source_key: str = "cdc"
     norm: str = ""
+    parts: tuple[str, ...] = ()  # caput, then each paragraph, item or subsection
+
+    def units(self) -> list[tuple[str, str]]:
+        """(doc_id, text) pairs to embed: the whole article plus each of its parts.
+
+        A long article gives one diluted vector, so each paragraph or item is also
+        indexed on its own. Every unit points back to the same article.
+        """
+        units = [(self.doc_id, f"{self.article_id}. {self.body}")]
+        if len(self.parts) > 1:
+            units += [
+                (f"{self.doc_id}#{index}", part)
+                for index, part in enumerate(self.parts)
+                if not _VETO_RE.search(part)
+            ]
+        return units
+
+    @property
+    def title(self) -> str:
+        """Closest heading; the full hierarchy would dominate short units."""
+        return self.location.split(" › ")[-1]
 
     @property
     def article_id(self) -> str:
@@ -183,6 +218,8 @@ class RetrievedArticle:
     status_notes: str
     source_url: str
     distance: float
+    from_glossary: bool = False
+    excerpt: str = ""  # paragraph or item that matched the question best
 
 
 @dataclass(frozen=True)
@@ -216,7 +253,8 @@ class _ArticleBuilder:
     def build(self) -> LegalArticle:
         body = " ".join(self.parts)
         status, notes = _classify_status(body, self.struck)
-        return LegalArticle(self.number, self.suffix, self.location, body, status, notes)
+        return LegalArticle(self.number, self.suffix, self.location, body, status, notes,
+                            parts=tuple(self.parts))
 
 
 def _clean(text: str) -> str:
@@ -262,6 +300,26 @@ def _classify_status(body: str, struck: list[str]) -> tuple[str, str]:
             "; ".join(markers) + ". Confira a redação atual no texto oficial.",
         )
     return "vigente", ""
+
+
+def _unit_hash(title: str, text: str) -> str:
+    return hashlib.sha256(f"{INDEX_VERSION}\n{title}\n{text}".encode("utf-8")).hexdigest()
+
+
+def _fold(text: str) -> str:
+    """Lowercase without accents, with single spaces, for glossary matching."""
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    return " ".join("".join(c for c in decomposed if not unicodedata.combining(c)).split())
+
+
+def match_concepts(question: str, concepts: list[dict[str, Any]]) -> list[str]:
+    """Articles the glossary links to terms present (as whole words) in the question."""
+    folded = _fold(question)
+    articles: list[str] = []
+    for concept in concepts:
+        if any(re.search(rf"\b{re.escape(_fold(term))}\b", folded) for term in concept["terms"]):
+            articles += [a for a in concept["articles"] if a not in articles]
+    return articles[:MAX_CONCEPT_ARTICLES]
 
 
 def parse_cdc_html(html: str) -> list[LegalArticle]:
@@ -393,6 +451,7 @@ def build_messages(question: str, articles: list[RetrievedArticle]) -> list[dict
     """Build the chat messages sent to Gemma. The context is the literal legal text."""
     blocks = [
         f"[{article.article_id} | status: {article.status}]\n{article.body}"
+        + (f"\nTRECHO MAIS PRÓXIMO DA PERGUNTA: {article.excerpt}" if article.excerpt else "")
         for article in articles
     ]
     context = "\n\n".join(blocks)
@@ -440,15 +499,14 @@ class OllamaModels:
             raise ModelUnavailableError(f"Falha no modelo de embedding: {error}") from error
         return [list(vector) for vector in response["embeddings"]]
 
-    def embed_documents(self, articles: list[LegalArticle]) -> list[list[float]]:
+    def embed_documents(self, documents: list[tuple[str, str]]) -> list[list[float]]:
+        """Embed (title, text) pairs."""
         vectors: list[list[float]] = []
-        for start in range(0, len(articles), self._BATCH_SIZE):
-            batch = articles[start : start + self._BATCH_SIZE]
-            inputs = [
-                DOCUMENT_PROMPT.format(title=article.location or "none", text=f"{article.article_id}. {article.body}")
-                for article in batch
-            ]
-            vectors.extend(self._embed(inputs))
+        for start in range(0, len(documents), self._BATCH_SIZE):
+            batch = documents[start : start + self._BATCH_SIZE]
+            vectors.extend(self._embed(
+                [DOCUMENT_PROMPT.format(title=title or "none", text=text) for title, text in batch]
+            ))
         return vectors
 
     def embed_query(self, question: str) -> list[float]:
@@ -459,7 +517,7 @@ class OllamaModels:
             response = self._client.chat(
                 model=GENERATIVE_MODEL,
                 messages=messages,
-                options={"temperature": temperature, "num_ctx": 4096},
+                options={"temperature": temperature, "num_ctx": NUM_CTX},
             )
         except (ollama.ResponseError, httpx.HTTPError, ConnectionError) as error:
             raise ModelUnavailableError(f"Falha no modelo generativo: {error}") from error
@@ -471,7 +529,7 @@ class OllamaModels:
             for part in self._client.chat(
                 model=GENERATIVE_MODEL,
                 messages=messages,
-                options={"temperature": temperature, "num_ctx": 4096},
+                options={"temperature": temperature, "num_ctx": NUM_CTX},
                 stream=True,
             ):
                 if part.message.content:
@@ -497,10 +555,11 @@ class CDCAssistant:
         self._models = models
         self._fetch = fetch
         self._lock = Lock()
+        self._concepts = json.loads(CONCEPTS_PATH.read_text(encoding="utf-8"))
 
     @property
     def indexed_articles(self) -> int:
-        return self._vectors.count()
+        return self._db.count_provisions()
 
     def ollama_available(self) -> bool:
         return self._models.is_available()
@@ -521,7 +580,7 @@ class CDCAssistant:
         prefix = f"{source.key}-art-"
         with self._lock:
             raw = self._fetch(source.url)
-            digest = hashlib.sha256(raw).hexdigest()
+            digest = hashlib.sha256(raw + INDEX_VERSION.encode()).hexdigest()
             self._save_source(raw, source.filename)
 
             last = self._db.latest_ingestion(source.url)
@@ -555,16 +614,25 @@ class CDCAssistant:
                     for article in articles
                 ]
 
-            existing = self._vectors.existing_hashes()
-            pending = [article for article in articles if existing.get(article.doc_id) != article.text_sha256]
-            embeddings = self._models.embed_documents(pending)
+            existing = self._vectors.existing_hashes("unit_sha256")
+            units = [
+                (doc_id, text, article, _unit_hash(article.title, text))
+                for article in articles
+                for doc_id, text in article.units()
+            ]
+            pending = [unit for unit in units if existing.get(unit[0]) != unit[3]]
+            embeddings = self._models.embed_documents([(a.title, text) for _, text, a, _ in pending])
             self._vectors.upsert(
-                doc_ids=[article.doc_id for article in pending],
+                doc_ids=[doc_id for doc_id, _, _, _ in pending],
                 embeddings=embeddings,
-                documents=[article.body for article in pending],
-                metadatas=[self._metadata(article, source) for article in pending],
+                documents=[text for _, text, _, _ in pending],
+                metadatas=[self._metadata(a, source) | {"unit_sha256": h} for _, _, a, h in pending],
             )
-            removed = self._vectors.delete_missing({article.doc_id for article in articles}, prefix)
+            # Units whose article metadata changed but text did not still need the new article hash.
+            self._vectors.update_metadata({
+                doc_id: self._metadata(a, source) | {"unit_sha256": h} for doc_id, _, a, h in units
+            })
+            removed = self._vectors.delete_missing({unit[0] for unit in units}, prefix)
             version = self._db.record_ingestion(source.url, digest, len(articles))
             self._db.sync_provisions(
                 [self._catalog_row(article, source) for article in articles], version, prefix
@@ -576,7 +644,7 @@ class CDCAssistant:
                 source_url=source.url,
                 sha256=digest,
                 articles_found=len(articles),
-                articles_embedded=len(pending),
+                articles_embedded=len({unit[2].doc_id for unit in pending}),
                 articles_removed=removed,
                 skipped=False,
                 ingested_at=ingested_at,
@@ -620,13 +688,22 @@ class CDCAssistant:
         if self._vectors.count() == 0:
             raise IndexNotReadyError("O CDC ainda não foi indexado. Execute a ingestão antes de perguntar.")
         query_vector = self._models.embed_query(question)
-        hits = self._vectors.search(query_vector, self._settings.top_k)
-        catalog = self._db.get_provisions([str(hit.metadata["article_id"]) for hit in hits])
+        # Keep the best-ranked unit of each article, up to top_k distinct articles.
+        best: dict[str, SearchHit] = {}
+        for hit in self._vectors.search(query_vector, self._settings.top_k * CANDIDATES_PER_ARTICLE):
+            best.setdefault(str(hit.metadata["article_id"]), hit)
+        # Glossary articles come first; the rest are the nearest by vector similarity.
+        pinned = match_concepts(question, self._concepts)
+        ranked = pinned + [article_id for article_id in best if article_id not in pinned]
+        catalog = self._db.get_provisions(ranked)
         retrieved: list[RetrievedArticle] = []
-        for hit in hits:
-            row = catalog.get(str(hit.metadata["article_id"]))
-            if row is None or row["text_sha256"] != hit.metadata.get("text_sha256"):
-                continue  # index and catalogue disagree: do not cite it
+        for article_id in ranked:
+            if len(retrieved) == self._settings.top_k:
+                break
+            row = catalog.get(article_id)
+            hit = best.get(article_id)
+            if row is None or (hit and row["text_sha256"] != hit.metadata.get("text_sha256")):
+                continue  # not in the catalogue, or index and catalogue disagree: do not cite it
             retrieved.append(
                 RetrievedArticle(
                     article_id=row["article_id"],
@@ -635,7 +712,9 @@ class CDCAssistant:
                     status=row["status"],
                     status_notes=row["status_notes"],
                     source_url=row["source_url"],
-                    distance=hit.distance,
+                    distance=hit.distance if hit else 1.0,
+                    from_glossary=article_id in pinned,
+                    excerpt=hit.document if hit and "#" in hit.doc_id and hit.document in row["body"] else "",
                 )
             )
         return retrieved
@@ -668,7 +747,9 @@ class CDCAssistant:
         with self._lock:
             checkpoint("Buscando artigos no CDC…")
             retrieved = self.retrieve(question)
-            if not retrieved or retrieved[0].distance > self._settings.max_distance:
+            if not retrieved or (
+                not retrieved[0].from_glossary and retrieved[0].distance > self._settings.max_distance
+            ):
                 result = self._refusal()
             else:
                 checkpoint("Verificando se os artigos respondem à pergunta…")
@@ -721,9 +802,11 @@ class CDCAssistant:
             last["id"] if last else 0,
             EMBEDDING_MODEL,
             GENERATIVE_MODEL,
+            PROMPT_VERSION,
             SYSTEM_PROMPT,
             RELEVANCE_SYSTEM_PROMPT,
             self._settings.top_k,
             self._settings.max_distance,
+            self._concepts,
         ]
         return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()

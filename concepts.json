@@ -1,0 +1,13 @@
+[
+  {"concept": "venda casada", "terms": ["venda casada", "só vende se", "só me vende", "obrigado a levar", "obrigado a contratar"], "articles": ["Art. 39"]},
+  {"concept": "envio ou serviço não solicitado", "terms": ["sem eu pedir", "sem pedir", "não pedi", "não solicitei", "não solicitado"], "articles": ["Art. 39"]},
+  {"concept": "orçamento", "terms": ["sem orçamento", "aprovar o orçamento", "autorizar o orçamento"], "articles": ["Art. 39", "Art. 40"]},
+  {"concept": "cadastro de consumidores e negativação", "terms": ["nome sujo", "negativado", "negativação", "negativar", "inadimplentes", "lista de devedores", "cadastro de devedores", "informações negativas", "spc", "serasa"], "articles": ["Art. 43"]},
+  {"concept": "cobrança indevida", "terms": ["cobrança indevida", "cobrado indevidamente", "em dobro", "cobraram um valor errado"], "articles": ["Art. 42"]},
+  {"concept": "publicidade enganosa ou abusiva", "terms": ["propaganda enganosa", "publicidade enganosa", "propaganda mentiu", "publicidade abusiva"], "articles": ["Art. 37"]},
+  {"concept": "descumprimento de oferta", "terms": ["não quis cumprir", "não cumpriu a oferta", "preço anunciado", "anúncio prometia"], "articles": ["Art. 35", "Art. 30"]},
+  {"concept": "vício do produto", "terms": ["sem conserto", "não consertou", "veio com defeito", "quebrou"], "articles": ["Art. 18"]},
+  {"concept": "quitação antecipada", "terms": ["quitar antes", "quitar o empréstimo", "pagamento antecipado", "liquidação antecipada", "antecipar parcelas"], "articles": ["Art. 52"]},
+  {"concept": "conhecimento prévio do contrato", "terms": ["letras miúdas", "nunca me mostraram", "não me mostraram o contrato"], "articles": ["Art. 46"]},
+  {"concept": "direito de arrependimento", "terms": ["me arrependi", "arrependimento"], "articles": ["Art. 49"]}
+]

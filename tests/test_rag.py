@@ -8,7 +8,7 @@ import rag
 from conftest import SAMPLE_HTML, FakeModels
 from db_relacional import RelationalDatabase
 from db_vetorial import VectorDatabase
-from rag import RELEVANCE_SYSTEM_PROMPT, CDCAssistant, Settings
+from rag import RELEVANCE_SYSTEM_PROMPT, CDCAssistant, Settings, parse_cdc_html
 
 
 @pytest.fixture(autouse=True)
@@ -167,3 +167,47 @@ def test_citations_distinguish_the_norm() -> None:
 def test_citation_with_item_and_caput_keeps_the_decree() -> None:
     text = "Art. 4º, inciso V do caput do Decreto 7.962/2013."
     assert rag.extract_cited_articles(text) == ["Art. 4 (Decreto 7.962/2013)"]
+
+
+def test_parts_are_indexed_but_results_are_one_per_article(settings_in: Settings) -> None:
+    art26 = parse_cdc_html(SAMPLE_HTML)[0]
+    ids = [doc_id for doc_id, _ in art26.units()]
+    assert ids[0] == "cdc-art-26" and "cdc-art-26#1" in ids
+    assert dict(art26.units())["cdc-art-26#1"].startswith("I - trinta dias")
+
+    assistant = _assistant(settings_in, FakeModels())
+    retrieved = [a.article_id for a in assistant.retrieve("trinta dias produtos não duráveis")]
+
+    assert len(retrieved) == len(set(retrieved)) == 3
+    assert assistant.indexed_articles == 5  # articles, not vectors
+
+
+def test_glossary_matches_whole_words_ignoring_accents() -> None:
+    concepts = [{"terms": ["nome sujo", "spc"], "articles": ["Art. 43"]}]
+    assert rag.match_concepts("Meu NOME  sujo continua?", concepts) == ["Art. 43"]
+    assert rag.match_concepts("O que é o SPC?", concepts) == ["Art. 43"]
+    assert rag.match_concepts("Qual o aspcto disso?", concepts) == []
+
+
+def test_glossary_article_is_retrieved_first_even_when_far(settings_in: Settings) -> None:
+    strict = Settings(**{**settings_in.__dict__, "max_distance": 0.0})
+    assistant = _assistant(strict, FakeModels())
+    assistant._concepts = [{"terms": ["zebra"], "articles": ["Art. 119", "Art. 404"]}]
+
+    retrieved = assistant.retrieve("zebra")
+
+    assert retrieved[0].article_id == "Art. 119" and retrieved[0].from_glossary
+    assert "Art. 404" not in [a.article_id for a in retrieved]  # unknown ids are never cited
+    assert assistant.answer("zebra").sufficient is True
+
+
+def test_every_glossary_article_exists_in_the_cdc() -> None:
+    import json
+    from pathlib import Path
+
+    page = Path(__file__).resolve().parent.parent / "data" / "documents" / "l8078compilado.html"
+    if not page.exists():
+        pytest.skip("CDC not downloaded")
+    ids = {a.article_id for a in parse_cdc_html(rag.decode_cdc_bytes(page.read_bytes()))}
+    for concept in json.loads(rag.CONCEPTS_PATH.read_text(encoding="utf-8")):
+        assert set(concept["articles"]) <= ids
