@@ -4,6 +4,10 @@ Assistente de perguntas sobre o Código de Defesa do Consumidor (Lei nº 8.078/1
 Monólito FastAPI com interface Pug (renderizada via pypugjs), SQLite, ChromaDB e modelos locais no Ollama.
 Nenhuma API externa de IA é usada.
 
+<p align="center">
+  <img src="./docs/tela.png" alt="ChatCDC" />
+</p>
+
 ## Estrutura
 
 ```
