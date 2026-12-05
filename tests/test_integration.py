@@ -10,6 +10,8 @@ import os
 
 import pytest
 
+from dataclasses import replace
+
 from db_relacional import RelationalDatabase
 from db_vetorial import VectorDatabase
 from rag import CDCAssistant, OllamaModels, Settings, EMBEDDING_MODEL
@@ -50,7 +52,7 @@ def test_answer_references_match_indexed_text(assistant: CDCAssistant) -> None:
 
 def test_out_of_scope_question_is_refused_without_generation(assistant: CDCAssistant) -> None:
     settings = assistant._settings
-    strict = CDCAssistant(settings=Settings(**{**settings.__dict__, "max_distance": 0.0}),
+    strict = CDCAssistant(settings=replace(settings, max_distance=0.0),
                           db=assistant._db, vectors=assistant._vectors, models=assistant._models)
     result = strict.answer("Qual é a alíquota do ICMS sobre energia elétrica?", use_cache=False)
 

@@ -33,11 +33,9 @@ class VectorDatabase:
         )
 
     def count(self) -> int:
-        """Return the number of indexed articles."""
         return self._collection.count()
 
     def existing_hashes(self, key: str = "text_sha256") -> dict[str, str]:
-        """Map each indexed document id to the hash stored under ``key``."""
         data = self._collection.get(include=["metadatas"])
         return {
             doc_id: str(metadata.get(key, ""))
@@ -62,12 +60,10 @@ class VectorDatabase:
         )
 
     def update_metadata(self, metadata_by_id: dict[str, dict[str, Any]]) -> None:
-        """Replace the metadata of existing entries without touching their vectors."""
         if metadata_by_id:
             self._collection.update(ids=list(metadata_by_id), metadatas=list(metadata_by_id.values()))
 
     def delete_missing(self, keep_ids: set[str], prefix: str = "") -> int:
-        """Delete entries with ``prefix`` that are no longer in their source. Return how many."""
         existing_ids = self._collection.get(include=[])["ids"]
         stale_ids = [i for i in existing_ids if i.startswith(prefix) and i not in keep_ids]
         if stale_ids:
@@ -75,7 +71,6 @@ class VectorDatabase:
         return len(stale_ids)
 
     def search(self, embedding: list[float], n_results: int) -> list[SearchHit]:
-        """Return the ``n_results`` closest entries to the query embedding."""
         result = self._collection.query(
             query_embeddings=[embedding],
             n_results=n_results,

@@ -42,9 +42,9 @@
     sessionId: localStorage.getItem(SESSION_KEY),
     busy: false,
     lastQuestion: "",
-    abort: null, // AbortController da resposta em andamento
+    abort: null,
     sessions: [],
-    targetId: null, // conversa sendo renomeada ou excluída
+    targetId: null,
     historyRequest: 0 // descarta respostas de histórico que chegam fora de ordem
   };
 
@@ -58,7 +58,6 @@
     scrollToEnd();
   }
 
-  // Estados: "loading" mostra spinner; "error" mostra alerta com opção de tentar de novo.
   function setStatus(kind, text, retry) {
     els.status.replaceChildren();
     if (kind === "loading") {
@@ -165,7 +164,6 @@
     });
   }
 
-  // Abre uma conversa existente pela lista lateral.
   async function openSession(sessionId) {
     if (state.busy) return;
     setSidebar(false);
@@ -205,7 +203,6 @@
     await loadSessions();
   }
 
-  // Celular: gaveta sobre o chat. Desktop: coluna que pode ser recolhida (preferência salva).
   function setSidebar(open) {
     var drawer = open && !desktop.matches;
     els.sidebar.classList.toggle("hidden", !drawer);
@@ -254,7 +251,6 @@
     els.messages.scrollTop += node.getBoundingClientRect().top - els.messages.getBoundingClientRect().top;
   }
 
-  // Lê os eventos NDJSON de /chat/stream; devolve o evento final.
   async function ask(question, useCache, signal, pending) {
     var response = await fetch("/chat/stream", {
       method: "POST",
@@ -286,7 +282,6 @@
     return function () { submit(question, { useCache: false }); };
   }
 
-  // options.retry reenvia sem duplicar a pergunta na tela; options.useCache=false ignora o cache.
   async function submit(question, options) {
     options = options || {};
     if (state.busy) return;
@@ -368,7 +363,7 @@
       openSession(row.getAttribute("data-row-id"));
       return;
     }
-    if (state.busy) return; // não altera conversas enquanto há uma resposta em andamento
+    if (state.busy) return;
     state.targetId = row.getAttribute("data-row-id");
     if (action.getAttribute("data-action") === "rename") {
       els.renameInput.value = row.getAttribute("data-title");
@@ -409,11 +404,7 @@
   els.closeSidebar.addEventListener("click", function () { setSidebar(false); els.toggleSidebar.focus(); });
   els.backdrop.addEventListener("click", function () { setSidebar(false); });
   els.stop.addEventListener("click", function () { if (state.abort) state.abort.abort(); });
-  els.toggleTheme.addEventListener("click", function () {
-    var dark = document.documentElement.getAttribute("data-theme") !== "chatcdc-dark";
-    document.documentElement.setAttribute("data-theme", dark ? "chatcdc-dark" : "chatcdc");
-    localStorage.setItem("chatcdc_theme", dark ? "dark" : "light");
-  });
+  els.toggleTheme.addEventListener("click", window.ChatCDCTheme.toggle);
   document.addEventListener("keydown", function (event) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
       event.preventDefault();

@@ -17,8 +17,7 @@ def test_messages_are_persisted_in_order_with_roles_and_timestamps(tmp_path: Pat
     db = _db(tmp_path)
     session_id = db.create_session()
 
-    db.add_message(session_id, "user", "Pergunta?")
-    db.add_message(session_id, "assistant", "Resposta.", {"sufficient": True, "references": []})
+    db.add_exchange(session_id, "Pergunta?", "Resposta.", {"sufficient": True, "references": []})
 
     messages = db.get_messages(session_id)
     assert [m["role"] for m in messages] == ["user", "assistant"]
@@ -37,7 +36,7 @@ def test_unknown_session_does_not_exist(tmp_path: Path) -> None:
 def test_sessions_are_isolated(tmp_path: Path) -> None:
     db = _db(tmp_path)
     first, second = db.create_session(), db.create_session()
-    db.add_message(first, "user", "só na primeira")
+    db.add_exchange(first, "só na primeira", "resposta", {"sufficient": True})
 
     assert db.get_messages(second) == []
 

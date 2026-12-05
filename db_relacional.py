@@ -63,7 +63,6 @@ CREATE TABLE IF NOT EXISTS provisions (
 
 
 def utc_now() -> str:
-    """Return the current UTC time as an ISO 8601 string."""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
@@ -79,7 +78,6 @@ class RelationalDatabase:
         self._path = path
 
     def initialize(self) -> None:
-        """Create the database file and tables if they do not exist."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(SCHEMA)
@@ -110,7 +108,6 @@ class RelationalDatabase:
             conn.close()
 
     def create_session(self, title: str | None = None) -> str:
-        """Create a new chat session and return its identifier."""
         session_id = uuid.uuid4().hex
         with self._connect() as conn:
             conn.execute(
@@ -120,23 +117,11 @@ class RelationalDatabase:
         return session_id
 
     def session_exists(self, session_id: str) -> bool:
-        """Return True when a session with this identifier exists."""
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT 1 FROM sessions WHERE id = ?", (session_id,)
             ).fetchone()
         return row is not None
-
-    def add_message(
-        self,
-        session_id: str,
-        role: str,
-        content: str,
-        details: dict[str, Any] | None = None,
-    ) -> None:
-        """Append a message to a session. ``details`` holds answer metadata as JSON."""
-        with self._connect() as conn:
-            self._insert_message(conn, session_id, role, content, details)
 
     def add_exchange(
         self, session_id: str, question: str, answer: str, details: dict[str, Any]
@@ -163,7 +148,6 @@ class RelationalDatabase:
         conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (activity_stamp(), session_id))
 
     def list_sessions(self, limit: int = 100) -> list[dict[str, Any]]:
-        """Return sessions ordered by last activity, most recent first."""
         with self._connect() as conn:
             rows = conn.execute(
                 self._SUMMARY_SQL + " ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?", (limit,)
@@ -171,19 +155,16 @@ class RelationalDatabase:
         return [self._summary(row) for row in rows]
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
-        """Return one session summary, or None if it does not exist."""
         with self._connect() as conn:
             row = conn.execute(self._SUMMARY_SQL + " WHERE s.id = ?", (session_id,)).fetchone()
         return self._summary(row) if row else None
 
     def rename_session(self, session_id: str, title: str) -> bool:
-        """Set a session title. Return False if the session does not exist."""
         with self._connect() as conn:
             cursor = conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, session_id))
         return cursor.rowcount > 0
 
     def delete_session(self, session_id: str) -> bool:
-        """Delete a session and its messages. Return False if it does not exist."""
         with self._connect() as conn:
             cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return cursor.rowcount > 0
@@ -208,7 +189,6 @@ class RelationalDatabase:
         }
 
     def get_messages(self, session_id: str) -> list[dict[str, Any]]:
-        """Return the messages of a session in chronological order."""
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT role, content, details_json, created_at FROM messages"
@@ -269,7 +249,6 @@ class RelationalDatabase:
                     (row["article_id"], row["doc_id"], row["location"], row["body"], row["status"],
                      row["status_notes"], row["source_url"], row["text_sha256"], version, now),
                 )
-            # Only rows of the same source (doc_id prefix) can be removed.
             keep = [row["article_id"] for row in rows]
             placeholders = ",".join("?" * len(keep))
             conn.execute(
@@ -279,7 +258,6 @@ class RelationalDatabase:
         return changed
 
     def get_provisions(self, article_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """Return catalogue rows for the given article ids, keyed by article_id."""
         if not article_ids:
             return {}
         placeholders = ",".join("?" * len(article_ids))
@@ -295,7 +273,6 @@ class RelationalDatabase:
         return json.loads(row["payload"]) if row else None
 
     def put_cached_answer(self, key: str, payload: dict[str, Any], max_entries: int = 500) -> None:
-        """Store an answer, keeping only the most recent ``max_entries``."""
         with self._connect() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO answer_cache (key, payload, created_at) VALUES (?, ?, ?)",
@@ -318,7 +295,6 @@ class RelationalDatabase:
             ).fetchone()[0])
 
     def latest_ingestion(self, source_url: str | None = None) -> dict[str, Any] | None:
-        """Most recent ingestion record, optionally for one source; None if there is none."""
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT id, source_url, sha256, articles_found, ingested_at FROM ingestions"

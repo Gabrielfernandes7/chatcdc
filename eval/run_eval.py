@@ -16,7 +16,7 @@ from pathlib import Path
 
 from db_relacional import RelationalDatabase
 from db_vetorial import VectorDatabase
-from rag import CDCAssistant, OllamaModels, Settings
+from rag import CDCAssistant, OllamaModels, Settings, extract_cited_articles
 
 DATASET_PATH = Path(__file__).resolve().parent / "dataset.json"
 RESULTS_PATH = Path(__file__).resolve().parent / "results.json"
@@ -65,7 +65,7 @@ def run(generate: bool) -> dict:
             record["sufficient"] = result.sufficient
             record["answer"] = result.answer
             record["unverified_citations"] = result.unverified_citations
-            cited = set(_cited(result.answer))
+            cited = set(extract_cited_articles(result.answer))
             record["cited_articles"] = sorted(cited)
             record["cited_in_expected"] = bool(cited & expected) if expected else None
         per_question.append(record)
@@ -97,12 +97,6 @@ def run(generate: bool) -> dict:
         )
         summary["answers_with_unverified_citations"] = sum(1 for r in per_question if r.get("unverified_citations"))
     return {"summary": summary, "items": per_question}
-
-
-def _cited(text: str) -> list[str]:
-    from rag import extract_cited_articles
-
-    return extract_cited_articles(text)
 
 
 def _mean(values) -> float | None:

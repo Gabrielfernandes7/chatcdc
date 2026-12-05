@@ -50,7 +50,6 @@
     return el("div", "alert alert-" + kind + " py-2 text-sm", [icon("alert"), el("span", null, [text])]);
   }
 
-  // Artigo recolhível: o resumo mostra número e status; o texto literal abre sob demanda.
   function legalReference(ref) {
     var info = statusInfo(ref.status);
     var summary = el("summary", "flex cursor-pointer flex-wrap items-center gap-2 p-3", [
@@ -104,7 +103,6 @@
     return el("div", "mb-1 text-xs font-medium uppercase tracking-wide opacity-60", [text]);
   }
 
-  // Resposta em construção: o texto chega aos poucos e é substituído pela versão final.
   function pendingMessage() {
     var content = el("div", null, [el("span", "loading loading-dots loading-sm")]);
     var status = el("div", "mt-1 text-xs opacity-60", ["Enviando…"]);
@@ -120,7 +118,6 @@
     };
   }
 
-  // Texto gerado por IA separado dos dispositivos literais, que vêm em cartões próprios.
   function assistantMessage(message, onRegenerate) {
     var details = message.details || {};
     var actions = el("div", "mt-2 flex flex-wrap items-center gap-1", [copyButton(message.content)]);
@@ -156,7 +153,6 @@
     );
   }
 
-  // Item da lista de conversas, com ações de renomear e excluir.
   function sessionItem(summary, active) {
     var open = el("button", "min-w-0 flex-1 cursor-pointer truncate px-3 py-2 text-left text-sm", [summary.title]);
     open.type = "button";
@@ -174,7 +170,6 @@
     return row;
   }
 
-  // Agrupa as conversas por período da última atividade.
   function sessionGroups(sessions, activeId) {
     var today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -202,7 +197,6 @@
     pendingMessage: pendingMessage,
     userMessage: userMessage,
     assistantMessage: assistantMessage,
-    legalReference: legalReference,
     notice: notice
   };
 })(window);

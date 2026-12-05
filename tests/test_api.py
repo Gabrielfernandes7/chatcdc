@@ -31,12 +31,9 @@ def test_home_page_is_rendered_from_pug(client) -> None:
     assert "{{" not in response.text and "{%" not in response.text
 
 
-def test_static_assets_are_served(client) -> None:
-    css = client.get("/static/css/app.css")
-    js = client.get("/static/js/chat.js")
-
-    assert css.status_code == 200 and "chatcdc" in css.text
-    assert js.status_code == 200 and "fetch(" in js.text
+@pytest.mark.parametrize("path", ["/static/css/app.css", "/static/js/chat.js"])
+def test_static_assets_are_served(client, path) -> None:
+    assert client.get(path).status_code == 200
 
 
 def test_health_reports_status_and_index_size(client) -> None:

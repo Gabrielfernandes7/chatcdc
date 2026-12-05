@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 import rag
 from conftest import SAMPLE_HTML, FakeModels
 from db_relacional import RelationalDatabase
 from db_vetorial import VectorDatabase
-from rag import RELEVANCE_SYSTEM_PROMPT, CDCAssistant, Settings, parse_cdc_html
+from rag import CDC_SOURCE, RELEVANCE_SYSTEM_PROMPT, CDCAssistant, Settings, parse_articles
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +68,7 @@ def test_distance_threshold_refuses_before_calling_the_model(settings_in: Settin
         def generate(self, messages, temperature=0.1):
             raise AssertionError("o modelo não deveria ser chamado")
 
-    strict = Settings(**{**settings_in.__dict__, "max_distance": 0.0})
+    strict = replace(settings_in, max_distance=0.0)
     assistant = _assistant(strict, ExplodingModels())
 
     assert assistant.answer("pergunta qualquer sobre outro assunto").sufficient is False
@@ -170,7 +172,7 @@ def test_citation_with_item_and_caput_keeps_the_decree() -> None:
 
 
 def test_parts_are_indexed_but_results_are_one_per_article(settings_in: Settings) -> None:
-    art26 = parse_cdc_html(SAMPLE_HTML)[0]
+    art26 = parse_articles(SAMPLE_HTML, CDC_SOURCE)[0]
     ids = [doc_id for doc_id, _ in art26.units()]
     assert ids[0] == "cdc-art-26" and "cdc-art-26#1" in ids
     assert dict(art26.units())["cdc-art-26#1"].startswith("I - trinta dias")
@@ -190,7 +192,7 @@ def test_glossary_matches_whole_words_ignoring_accents() -> None:
 
 
 def test_glossary_article_is_retrieved_first_even_when_far(settings_in: Settings) -> None:
-    strict = Settings(**{**settings_in.__dict__, "max_distance": 0.0})
+    strict = replace(settings_in, max_distance=0.0)
     assistant = _assistant(strict, FakeModels())
     assistant._concepts = [{"terms": ["zebra"], "articles": ["Art. 119", "Art. 404"]}]
 
@@ -208,6 +210,6 @@ def test_every_glossary_article_exists_in_the_cdc() -> None:
     page = Path(__file__).resolve().parent.parent / "data" / "documents" / "l8078compilado.html"
     if not page.exists():
         pytest.skip("CDC not downloaded")
-    ids = {a.article_id for a in parse_cdc_html(rag.decode_cdc_bytes(page.read_bytes()))}
+    ids = {a.article_id for a in parse_articles(rag.decode_cdc_bytes(page.read_bytes()), CDC_SOURCE)}
     for concept in json.loads(rag.CONCEPTS_PATH.read_text(encoding="utf-8")):
         assert set(concept["articles"]) <= ids

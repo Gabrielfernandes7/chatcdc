@@ -12,6 +12,7 @@ import os
 import re
 import unicodedata
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from threading import Event, Lock
@@ -47,6 +48,7 @@ class Source:
     filename: str
 
 
+CDC_SOURCE = Source("cdc", "", CDC_SOURCE_URL, None, "l8078compilado.html")
 DECREE_SOURCES = {
     "dec7962": Source("dec7962", "Decreto 7.962/2013", DECREE_7962_URL, 9, "d7962.html"),
 }
@@ -104,7 +106,6 @@ _HEADING_RE = re.compile(r"^(TÍTULO|CAPÍTULO|SEÇÃO|Seção|SUBSEÇÃO|Subse�
 _HEADING_LEVELS = {"TÍTULO": 0, "CAPÍTULO": 1, "SEÇÃO": 2, "Seção": 2, "SUBSEÇÃO": 3, "Subseção": 3}
 _END_MARKERS = ("Brasília,", "Este texto não substitui")
 _CITATION_RE = re.compile(r"\b[Aa]rt\.?\s*(\d+)(?:\s*-\s*([A-Z]{1,2})\b)?")
-# Optional "º", paragraph or item between the article and the decree it belongs to.
 _DECREE_AFTER_RE = re.compile(
     r"[º°]?(?:,\s*(?:§\s*\d+[º°]?|(?:inciso\s+)?[IVXL]+\b|al[ií]nea\s+\W?[a-z]\W?|par[aá]grafo\s+[uú]nico))*"
     r"(?:\s+do\s+caput)?,?\s*(?:\(|d[oe]\s+)Decreto\s*(?:n[º°.]*\s*)?(\d+\.\d+)"
@@ -132,31 +133,37 @@ class IngestionError(RagError):
     """The CDC could not be downloaded or parsed reliably."""
 
 
+DEFAULT_DATA_DIR = "data"
+DEFAULT_TOP_K = 4
+# Cosine distance above which the best match is considered unrelated (0 = identical).
+# Calibrate with eval/run_eval.py; see README.
+DEFAULT_MAX_DISTANCE = 0.35
+DEFAULT_OLLAMA_TIMEOUT = 180.0
+
+
 @dataclass(frozen=True)
 class Settings:
     sqlite_path: Path
     chroma_path: Path
     documents_dir: Path
     source_url: str = CDC_SOURCE_URL
-    top_k: int = 4
-    # Cosine distance above which the best match is considered unrelated (0 = identical).
-    # Calibrate with eval/run_eval.py; see README.
-    max_distance: float = 0.35
-    ollama_timeout: float = 180.0
+    top_k: int = DEFAULT_TOP_K
+    max_distance: float = DEFAULT_MAX_DISTANCE
+    ollama_timeout: float = DEFAULT_OLLAMA_TIMEOUT
     admin_token: str = ""
 
     @classmethod
     def from_env(cls) -> Settings:
         load_dotenv()
-        data_dir = Path(os.getenv("CHATCDC_DATA_DIR", "data"))
+        data_dir = Path(os.getenv("CHATCDC_DATA_DIR", DEFAULT_DATA_DIR))
         return cls(
             sqlite_path=Path(os.getenv("CHATCDC_SQLITE_PATH", str(data_dir / "chatcdc.db"))),
             chroma_path=Path(os.getenv("CHATCDC_CHROMA_PATH", str(data_dir / "chroma"))),
             documents_dir=Path(os.getenv("CHATCDC_DOCUMENTS_DIR", str(data_dir / "documents"))),
             source_url=os.getenv("CDC_SOURCE_URL", CDC_SOURCE_URL),
-            top_k=int(os.getenv("CHATCDC_TOP_K", "4")),
-            max_distance=float(os.getenv("CHATCDC_MAX_DISTANCE", "0.35")),
-            ollama_timeout=float(os.getenv("OLLAMA_TIMEOUT", "180")),
+            top_k=int(os.getenv("CHATCDC_TOP_K", str(DEFAULT_TOP_K))),
+            max_distance=float(os.getenv("CHATCDC_MAX_DISTANCE", str(DEFAULT_MAX_DISTANCE))),
+            ollama_timeout=float(os.getenv("OLLAMA_TIMEOUT", str(DEFAULT_OLLAMA_TIMEOUT))),
             admin_token=os.getenv("ADMIN_TOKEN", ""),
         )
 
@@ -247,14 +254,24 @@ class _ArticleBuilder:
     number: int
     suffix: str
     location: str
+    source: Source
     parts: list[str] = field(default_factory=list)
     struck: list[str] = field(default_factory=list)
 
     def build(self) -> LegalArticle:
         body = " ".join(self.parts)
         status, notes = _classify_status(body, self.struck)
-        return LegalArticle(self.number, self.suffix, self.location, body, status, notes,
-                            parts=tuple(self.parts))
+        return LegalArticle(
+            number=self.number,
+            suffix=self.suffix,
+            location=self.location,
+            body=body,
+            status=status,
+            status_notes=notes,
+            source_key=self.source.key,
+            norm=self.source.norm,
+            parts=tuple(self.parts),
+        )
 
 
 def _clean(text: str) -> str:
@@ -322,8 +339,8 @@ def match_concepts(question: str, concepts: list[dict[str, Any]]) -> list[str]:
     return articles[:MAX_CONCEPT_ARTICLES]
 
 
-def parse_cdc_html(html: str) -> list[LegalArticle]:
-    """Parse the official CDC HTML into articles that keep their chapter hierarchy.
+def parse_articles(html: str, source: Source) -> list[LegalArticle]:
+    """Parse an official norm's HTML into articles that keep their chapter hierarchy.
 
     Each article contains its own paragraphs (§), items (I, II, ...) and subsections
     (a, b, ...). Struck-through text is excluded from the body and recorded as a status note.
@@ -377,11 +394,12 @@ def parse_cdc_html(html: str) -> list[LegalArticle]:
 
         if article_match:
             flush()
-            location = " › ".join(level for level in levels if level)
+            location = " › ".join(level for level in levels if level) or source.norm
             current = _ArticleBuilder(
                 number=int(article_match.group(1)),
                 suffix=article_match.group(2) or "",
                 location=location,
+                source=source,
                 parts=[text],
             )
         elif current is not None:
@@ -400,7 +418,6 @@ def decode_cdc_bytes(raw: bytes) -> str:
 
 
 def download_cdc(url: str) -> bytes:
-    """Download the official CDC page."""
     try:
         response = httpx.get(
             url,
@@ -477,6 +494,21 @@ def build_relevance_messages(question: str, articles: list[RetrievedArticle]) ->
     ]
 
 
+_MODEL_CALL_ERRORS = (ollama.ResponseError, httpx.HTTPError, ConnectionError)
+
+
+@contextmanager
+def _model_errors(what: str) -> Iterator[None]:
+    try:
+        yield
+    except _MODEL_CALL_ERRORS as error:
+        raise ModelUnavailableError(f"Falha no {what}: {error}") from error
+
+
+def _generation_options(temperature: float) -> dict[str, float | int]:
+    return {"temperature": temperature, "num_ctx": NUM_CTX}
+
+
 class OllamaModels:
     """Embeddings and text generation through a local Ollama server."""
 
@@ -488,19 +520,16 @@ class OllamaModels:
     def is_available(self) -> bool:
         try:
             self._client.list()
-        except (ollama.ResponseError, httpx.HTTPError, ConnectionError):
+        except _MODEL_CALL_ERRORS:
             return False
         return True
 
     def _embed(self, inputs: list[str]) -> list[list[float]]:
-        try:
+        with _model_errors("modelo de embedding"):
             response = self._client.embed(model=EMBEDDING_MODEL, input=inputs)
-        except (ollama.ResponseError, httpx.HTTPError, ConnectionError) as error:
-            raise ModelUnavailableError(f"Falha no modelo de embedding: {error}") from error
         return [list(vector) for vector in response["embeddings"]]
 
     def embed_documents(self, documents: list[tuple[str, str]]) -> list[list[float]]:
-        """Embed (title, text) pairs."""
         vectors: list[list[float]] = []
         for start in range(0, len(documents), self._BATCH_SIZE):
             batch = documents[start : start + self._BATCH_SIZE]
@@ -513,29 +542,23 @@ class OllamaModels:
         return self._embed([QUERY_PROMPT.format(query=question)])[0]
 
     def generate(self, messages: list[dict[str, str]], temperature: float = 0.1) -> str:
-        try:
+        with _model_errors("modelo generativo"):
             response = self._client.chat(
-                model=GENERATIVE_MODEL,
-                messages=messages,
-                options={"temperature": temperature, "num_ctx": NUM_CTX},
+                model=GENERATIVE_MODEL, messages=messages, options=_generation_options(temperature)
             )
-        except (ollama.ResponseError, httpx.HTTPError, ConnectionError) as error:
-            raise ModelUnavailableError(f"Falha no modelo generativo: {error}") from error
         return response.message.content or ""
 
     def generate_stream(self, messages: list[dict[str, str]], temperature: float = 0.1) -> Iterator[str]:
         """Yield the answer in pieces. Closing the iterator stops the generation."""
-        try:
+        with _model_errors("modelo generativo"):
             for part in self._client.chat(
                 model=GENERATIVE_MODEL,
                 messages=messages,
-                options={"temperature": temperature, "num_ctx": NUM_CTX},
+                options=_generation_options(temperature),
                 stream=True,
             ):
                 if part.message.content:
                     yield part.message.content
-        except (ollama.ResponseError, httpx.HTTPError, ConnectionError) as error:
-            raise ModelUnavailableError(f"Falha no modelo generativo: {error}") from error
 
 
 class CDCAssistant:
@@ -556,6 +579,7 @@ class CDCAssistant:
         self._fetch = fetch
         self._lock = Lock()
         self._concepts = json.loads(CONCEPTS_PATH.read_text(encoding="utf-8"))
+        self._sources = {"cdc": replace(CDC_SOURCE, url=settings.source_url), **DECREE_SOURCES}
 
     @property
     def indexed_articles(self) -> int:
@@ -565,9 +589,7 @@ class CDCAssistant:
         return self._models.is_available()
 
     def source(self, key: str) -> Source | None:
-        if key == "cdc":
-            return Source("cdc", "", self._settings.source_url, None, "l8078compilado.html")
-        return DECREE_SOURCES.get(key)
+        return self._sources.get(key)
 
     def ingest(self, force: bool = False, source_key: str = "cdc") -> IngestionReport:
         """Download, parse and index one norm. Unchanged articles are not re-embedded.
@@ -582,13 +604,14 @@ class CDCAssistant:
             raw = self._fetch(source.url)
             digest = hashlib.sha256(raw + INDEX_VERSION.encode()).hexdigest()
             self._save_source(raw, source.filename)
+            existing = self._vectors.existing_hashes("unit_sha256")
 
             last = self._db.latest_ingestion(source.url)
             if (
                 not force
                 and last is not None
                 and last["sha256"] == digest
-                and any(doc_id.startswith(prefix) for doc_id in self._vectors.existing_hashes())
+                and any(doc_id.startswith(prefix) for doc_id in existing)
                 and self._db.count_provisions(prefix) > 0
             ):
                 return IngestionReport(
@@ -601,20 +624,13 @@ class CDCAssistant:
                     ingested_at=last["ingested_at"],
                 )
 
-            articles = parse_cdc_html(decode_cdc_bytes(raw))
+            articles = parse_articles(decode_cdc_bytes(raw), source)
             minimum = source.min_articles or MIN_EXPECTED_ARTICLES
             if len(articles) < minimum:
                 raise IngestionError(
                     f"Foram encontrados apenas {len(articles)} artigos; o layout da fonte pode ter mudado."
                 )
-            if source.norm:
-                articles = [
-                    replace(article, source_key=source.key, norm=source.norm,
-                            location=article.location or source.norm)
-                    for article in articles
-                ]
 
-            existing = self._vectors.existing_hashes("unit_sha256")
             units = [
                 (doc_id, text, article, _unit_hash(article.title, text))
                 for article in articles
@@ -626,11 +642,11 @@ class CDCAssistant:
                 doc_ids=[doc_id for doc_id, _, _, _ in pending],
                 embeddings=embeddings,
                 documents=[text for _, text, _, _ in pending],
-                metadatas=[self._metadata(a, source) | {"unit_sha256": h} for _, _, a, h in pending],
+                metadatas=[self._index_metadata(a, h) for _, _, a, h in pending],
             )
-            # Units whose article metadata changed but text did not still need the new article hash.
+            # Units whose article hash changed but text did not still need the new metadata.
             self._vectors.update_metadata({
-                doc_id: self._metadata(a, source) | {"unit_sha256": h} for doc_id, _, a, h in units
+                doc_id: self._index_metadata(a, h) for doc_id, _, a, h in units
             })
             removed = self._vectors.delete_missing({unit[0] for unit in units}, prefix)
             version = self._db.record_ingestion(source.url, digest, len(articles))
@@ -662,17 +678,13 @@ class CDCAssistant:
             "text_sha256": article.text_sha256,
         }
 
-    def _metadata(self, article: LegalArticle, source: Source) -> dict[str, Any]:
+    @staticmethod
+    def _index_metadata(article: LegalArticle, unit_hash: str) -> dict[str, Any]:
+        """Only what retrieval reads from the index. Text, status and source live in the catalogue."""
         return {
             "article_id": article.article_id,
-            "number": article.number,
-            "suffix": article.suffix,
-            "location": article.location,
-            "status": article.status,
-            "status_notes": article.status_notes,
-            "source_url": source.url,
             "text_sha256": article.text_sha256,
-            "indexed_at": utc_now(),
+            "unit_sha256": unit_hash,
         }
 
     def _save_source(self, raw: bytes, filename: str) -> None:
@@ -688,11 +700,9 @@ class CDCAssistant:
         if self._vectors.count() == 0:
             raise IndexNotReadyError("O CDC ainda não foi indexado. Execute a ingestão antes de perguntar.")
         query_vector = self._models.embed_query(question)
-        # Keep the best-ranked unit of each article, up to top_k distinct articles.
         best: dict[str, SearchHit] = {}
         for hit in self._vectors.search(query_vector, self._settings.top_k * CANDIDATES_PER_ARTICLE):
             best.setdefault(str(hit.metadata["article_id"]), hit)
-        # Glossary articles come first; the rest are the nearest by vector similarity.
         pinned = match_concepts(question, self._concepts)
         ranked = pinned + [article_id for article_id in best if article_id not in pinned]
         catalog = self._db.get_provisions(ranked)
